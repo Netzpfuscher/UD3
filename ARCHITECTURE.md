@@ -297,10 +297,20 @@ Two slow control layers sit around the pulse scheduler:
 The grid limiter estimates:
 
 ```
-P_dc   = V_bus × I_bus
-P_grid ≈ P_dc / efficiency
+P_dc   = V_bus × I_dc,avg          (average rectified bus current)
+P_grid ≈ P_dc / rectifier_efficiency
 I_grid ≈ P_grid / (V_mains × PF × phase_factor)
 ```
+
+The CT2 sensor is after the rectifier and before the bus capacitors, so its
+instantaneous waveform is a pulse train. The grid calculation must use
+average DC power, not `V_bus × I_bus,rms`; `tsk_analog` therefore keeps the
+RMS value for the bus-current display and a slower average current for
+`avg_power`. `grid_pf` is the true mains power factor (including rectifier
+distortion) and `grid_eff` is the rectifier efficiency. This assumes the
+sensor is DC-capable (Hall/shunt/isolated amplifier); a plain AC current
+transformer after the rectifier only sees the ripple and cannot measure the
+DC component.
 
 and derives a DC power limit from `grid_fuse`, `grid_voltage`, `grid_phases`,
 `grid_pf`, `grid_margin` and `grid_eff`. It outputs a duty scale in the range

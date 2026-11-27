@@ -100,6 +100,16 @@ adc_sample_t ADC_sample_buf_1[ADC_BUFFER_CNT];
 
 static rms_t current_idc;
 static rms_t voltage_bus;
+
+/*
+ * The bus-current sensor sits after the rectifier and before the bus
+ * capacitors, so its instantaneous signal is a train of charging pulses.
+ * The grid limiter needs average DC current (real power), not the RMS value
+ * used for the "bus current" telemetry. Average one ADC buffer and then
+ * low-pass that average over ~16 buffers (roughly one mains cycle at the
+ * normal buffer rate).
+ */
+static int32_t current_idc_average = 0;
 static rms_t voltage_batt;
 
 static uint8_t ADC_mux_ctl[4] = {0x05, 0x02, 0x03, 0x00};
@@ -197,6 +207,7 @@ uint16_t average_filter(uint32_t *ptr, uint16_t sample) {
 void calculate_rms(void) {
     
     uint32_t vdriver_accu=0;
+    int32_t i_bus_sum=0;
     
     adc_sample_t* buffer = tsk_analog_get_readable_buffer();
     for(uint8_t i=0;i<ADC_BUFFER_CNT;i++){
@@ -207,29 +218,40 @@ void calculate_rms(void) {
 		// read the bus voltage
 		tt.n.bus_v.value = read_bus_mv(rms_filter(&voltage_bus, buffer[i].v_bus)) / 1000;
 
-		// read the battery current
+		// read the battery current (RMS, for display/diagnostics)
         if(configuration.ct2_type==CT2_TYPE_CURRENT){
 		    tt.n.batt_i.value = (((uint32_t)rms_filter(&current_idc, buffer[i].i_bus) * params.idc_ma_count) / 100);
+            i_bus_sum += buffer[i].i_bus;
         }else{
-            tt.n.batt_i.value = ((((int32_t)rms_filter(&current_idc, buffer[i].i_bus-params.ct2_offset_cnt)) * params.idc_ma_count) / 100);
+            int32_t i_bus_sample = (int32_t)buffer[i].i_bus - (int32_t)params.ct2_offset_cnt;
+            if(i_bus_sample < 0) i_bus_sample = 0;
+            tt.n.batt_i.value = ((((int32_t)rms_filter(&current_idc, i_bus_sample)) * params.idc_ma_count) / 100);
+            i_bus_sum += i_bus_sample;
         }
-
-		tt.n.avg_power.value = tt.n.batt_i.value * tt.n.bus_v.value / 10;
         
         vdriver_accu += buffer[i].v_driver;
         
 	}
+    
+    /*
+     * Average rectified bus current. Average power is V_bus * I_dc_avg,
+     * not V_bus * I_dc_rms; the difference matters with capacitor-input
+     * rectifiers because the current is a pulse train.
+     */
+    int32_t i_bus_buffer_avg = i_bus_sum / ADC_BUFFER_CNT;
+    current_idc_average += (i_bus_buffer_avg - current_idc_average) / 16;
+    if(current_idc_average < 0) current_idc_average = 0;
+    uint32_t batt_i_avg = ((uint32_t)current_idc_average * params.idc_ma_count) / 100;
+    tt.n.avg_power.value = batt_i_avg * tt.n.bus_v.value / 10;
     
     vdriver_raw = vdriver_accu / ADC_BUFFER_CNT;
     
     tt.n.primary_i.value = CT1_Get_Current();
       
    
-	control_precharge();
+    control_precharge();
 
 }
-
-
 
 void initialize_analogs(void) {
     ADC_peak_Start();

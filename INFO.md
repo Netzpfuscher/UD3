@@ -343,9 +343,9 @@ Parameters are defined in `common/ud3core/cli_common.c` in the `confparam[]` arr
 | `grid_fuse` | Config | 0-200 | 0 | Grid fuse rating [A RMS], 0=disabled |
 | `grid_voltage` | Config | 100-600 | 230 | Nominal grid voltage [V RMS] |
 | `grid_phases` | Config | 1-3 | 1 | 1=single phase, 3=three phase |
-| `grid_pf` | Config | 0.10-1.00 | 0.60 | Power factor used for the grid-current estimate |
+| `grid_pf` | Config | 0.10-1.00 | 0.60 | True mains power factor (including rectifier distortion) |
 | `grid_margin` | Config | 10-100 | 80 | Continuous limit as % of fuse rating |
-| `grid_eff` | Config | 50-100 | 95 | Rectifier/driver efficiency [%] |
+| `grid_eff` | Config | 50-100 | 95 | Rectifier efficiency [%] (sensor is after the rectifier) |
 | `grid_i2t_time` | Config | 1-60 | 5 | I2t trip time at 150% of fuse rating [s] |
 
 The limiter estimates grid current from filtered DC-bus power:

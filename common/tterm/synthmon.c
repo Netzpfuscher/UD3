@@ -869,20 +869,22 @@ static const char *tele_slot_kind(uint8_t slot) {
 
 static int8_t tele_slot_assignment(uint8_t slot) {
 	uint8_t chart = tele_slot_is_chart(slot);
+	uint8_t target = tele_slot_number(slot);
 	for(uint8_t i = 0; i < N_TELE; i++){
 		int8_t assigned = chart ? tt.a[i].chart : tt.a[i].gauge;
-		if(assigned == (int8_t)slot) return (int8_t)i;
+		if(assigned == (int8_t)target) return (int8_t)i;
 	}
 	return -1;
 }
 
 static void tele_slot_clear(uint8_t slot) {
 	uint8_t chart = tele_slot_is_chart(slot);
+	uint8_t target = tele_slot_number(slot);
 	for(uint8_t i = 0; i < N_TELE; i++){
 		if(chart){
-			if(tt.a[i].chart == (int8_t)slot) tt.a[i].chart = TT_NO_TELEMETRY;
+			if(tt.a[i].chart == (int8_t)target) tt.a[i].chart = TT_NO_TELEMETRY;
 		}else{
-			if(tt.a[i].gauge == (int8_t)slot) tt.a[i].gauge = TT_NO_TELEMETRY;
+			if(tt.a[i].gauge == (int8_t)target) tt.a[i].gauge = TT_NO_TELEMETRY;
 		}
 	}
 }
@@ -891,10 +893,11 @@ static void tele_send_slot_config(TERMINAL_HANDLE *handle, uint8_t slot, int16_t
 
 static void tele_slot_assign(TERMINAL_HANDLE *handle, uint8_t slot, int16_t item) {
 	uint8_t chart = tele_slot_is_chart(slot);
+	uint8_t target = tele_slot_number(slot);
 	tele_slot_clear(slot);
 	if(item >= 0 && item < (int16_t)N_TELE){
-		if(chart) tt.a[item].chart = (int8_t)slot;
-		else      tt.a[item].gauge = (int8_t)slot;
+		if(chart) tt.a[item].chart = (int8_t)target;
+		else      tt.a[item].gauge = (int8_t)target;
 	}
 	tele_send_slot_config(handle, slot, item);
 	telemetry_layout_capture();
@@ -913,30 +916,31 @@ static void tele_print_value(TERMINAL_HANDLE *handle, const TELE *item) {
 
 static void tele_send_slot_config(TERMINAL_HANDLE *handle, uint8_t slot, int16_t item) {
 	uint8_t chart = tele_slot_is_chart(slot);
+	uint8_t target = tele_slot_number(slot);
 	if(item >= 0 && item < (int16_t)N_TELE){
 		TELE *source = &tt.a[item];
 		if(chart){
 			if(source->high_res){
-				send_chart_config32(slot, source->min, source->max, source->offset,
+				send_chart_config32(target, source->min, source->max, source->offset,
 					source->divider, source->unit, source->name, handle);
 			}else{
-				send_chart_config(slot, source->min, source->max, source->offset,
+				send_chart_config(target, source->min, source->max, source->offset,
 					source->unit, source->name, handle);
 			}
 		}else{
 			if(source->high_res){
-				send_gauge_config32(slot, source->min, source->max,
+				send_gauge_config32(target, source->min, source->max,
 					source->divider, source->name, handle);
 			}else{
-				send_gauge_config(slot, source->min, source->max,
+				send_gauge_config(target, source->min, source->max,
 					source->name, handle);
 			}
 		}
 	}else{
 		if(chart){
-			send_chart_config(slot, 0, 0, 0, TT_UNIT_NONE, "none", handle);
+			send_chart_config(target, 0, 0, 0, TT_UNIT_NONE, "none", handle);
 		}else{
-			send_gauge_config(slot, 0, 0, "none", handle);
+			send_gauge_config(target, 0, 0, "none", handle);
 		}
 	}
 }
@@ -980,7 +984,7 @@ static void tele_print_layout(TERMINAL_HANDLE *handle, telemetry_app_state_t *st
 		}else{
 			ttprintf("%-14s", "(none)");
 		}
-		ttprintf("\r\n");
+		ttprintf("%s\r\n", EL);
 	}
 
 	ttprintf("| %sCHARTS%s                                                                  |\r\n",
@@ -1001,7 +1005,7 @@ static void tele_print_layout(TERMINAL_HANDLE *handle, telemetry_app_state_t *st
 		}else{
 			ttprintf("%-14s", "(none)");
 		}
-		ttprintf("\r\n");
+		ttprintf("%s\r\n", EL);
 	}
 
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
@@ -1043,7 +1047,7 @@ static void tele_print_live(TERMINAL_HANDLE *handle, telemetry_app_state_t *stat
 		ttprintf("  ");
 		if(tt.a[i].gauge >= 0) ttprintf("G%i ", tt.a[i].gauge);
 		if(tt.a[i].chart >= 0) ttprintf("C%i", tt.a[i].chart);
-		ttprintf("%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+		ttprintf("%s%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0), EL);
 	}
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("\x1b[J");
@@ -1089,7 +1093,7 @@ static void tele_print_picker(TERMINAL_HANDLE *handle, telemetry_app_state_t *st
 			ttprintf("%c %-14.14s ", current == item ? '*' : ' ', tt.a[item].name);
 			tele_print_value(handle, &tt.a[item]);
 		}
-		ttprintf("%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+		ttprintf("%s%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0), EL);
 	}
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("| %s", state->status[0] ? state->status : "Layout changes are kept in RAM until 'eeprom save'");

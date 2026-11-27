@@ -784,6 +784,20 @@ def test_telemetry_editor(client: MinUdpClient) -> None:
     check(b"\xff" in text, "no gauge/chart configuration frame after assignment")
     check(b"\x1b[2J" in text, "screen was not cleared when returning to the layout")
 
+    # Move to chart 0 and assign a source through the editor too.
+    for _ in range(7):
+        client.send_app(0, b"\x1b[B")
+        time.sleep(0.15)
+    client.send_app(0, b"\r")
+    time.sleep(0.4)
+    client.recv(0.2)
+    client.send_app(0, b"\x1b[B")
+    time.sleep(0.2)
+    client.recv(0.2)
+    client.send_app(0, b"\r")
+    time.sleep(0.5)
+    client.recv(0.3)
+
     client.send_app(0, b"v")            # live telemetry view
     time.sleep(0.4)
     text = b"".join(f.payload for f in client.recv(0.3) if f.app_id == 0)
@@ -803,13 +817,21 @@ def test_telemetry_editor(client: MinUdpClient) -> None:
         (line for line in before.splitlines() if line.startswith(b"Gauge 0:")),
         None,
     )
+    chart_line = next(
+        (line for line in before.splitlines() if line.startswith(b"Chart 0:")),
+        None,
+    )
     check(gauge_line is not None, f"Gauge 0 missing from list; got {before[:200]!r}")
+    check(chart_line is not None and b"none" not in chart_line,
+          f"Chart 0 was not assigned by the editor; got {before[:200]!r}")
     client.cli(b"eeprom save\r", 1.5)
     client.cli(b"load_default\r", 1.5)
     client.cli(b"eeprom load\r", 1.5)
     after = client.cli(b"telemetry list\r", 1.0)
     check(gauge_line in after,
-          f"editor assignment was not persisted; expected {gauge_line!r}, got {after[:200]!r}")
+          f"gauge assignment was not persisted; expected {gauge_line!r}, got {after[:200]!r}")
+    check(chart_line in after,
+          f"chart assignment was not persisted; expected {chart_line!r}, got {after[:200]!r}")
 
 
 # ---------------------------------------------------------------------------

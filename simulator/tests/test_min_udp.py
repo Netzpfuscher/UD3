@@ -740,6 +740,27 @@ def test_grid_limiter_active(client: MinUdpClient) -> None:
         client.cli(b"set watchdog 1\r", 0.7)
 
 
+@test("Telemetry layout survives eeprom save/load")
+def test_telemetry_layout_eeprom(client: MinUdpClient) -> None:
+    client.connect_socket()
+    client.cli(b"telemetry gauge 0 Grid\r", 1.0)
+    client.cli(b"telemetry chart 1 Primary\r", 1.0)
+    client.cli(b"eeprom save\r", 1.5)
+
+    text = client.cli(b"telemetry list\r", 1.0)
+    check(b"Gauge 0: Grid" in text, f"gauge assignment missing; got {text[:200]!r}")
+    check(b"Chart 1: Primary" in text, f"chart assignment missing; got {text[:200]!r}")
+
+    client.cli(b"load_default\r", 1.5)
+    text = client.cli(b"telemetry list\r", 1.0)
+    check(b"Gauge 0: Grid" not in text, "load_default did not reset the telemetry layout")
+
+    client.cli(b"eeprom load\r", 1.5)
+    text = client.cli(b"telemetry list\r", 1.0)
+    check(b"Gauge 0: Grid" in text, f"gauge layout was not restored; got {text[:200]!r}")
+    check(b"Chart 1: Primary" in text, f"chart layout was not restored; got {text[:200]!r}")
+
+
 # ---------------------------------------------------------------------------
 # Simulator lifecycle / runner
 # ---------------------------------------------------------------------------

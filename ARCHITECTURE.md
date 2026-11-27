@@ -355,6 +355,14 @@ Adding a telemetry item requires:
 `N_TELE` is derived from `sizeof(TELE_HUMAN)`, so array access iterates the new
 field automatically.
 
+The gauge/chart layout is persistent. The `telemetry` command calls
+`telemetry_layout_capture()` to store each slot as a telemetry index + 1 (0 for
+none) in the hidden `tele_g0..6` / `tele_c0..3` config fields. At boot and after
+`eeprom load`, `init_telemetry()` applies the built-in defaults and
+`telemetry_layout_apply()` overlays the saved layout. `0xFF` means "keep the
+built-in default", so old EEPROM datasets remain compatible. Run `eeprom save`
+after changing the layout.
+
 ---
 
 ## 8. Communication stack

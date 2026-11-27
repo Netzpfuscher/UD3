@@ -206,6 +206,13 @@ void init_config(){
     configuration.grid_eff = 95;
     configuration.grid_i2t_time = 5;
     grid_regulator_reset();
+
+    for(uint8_t i = 0; i < N_GAUGES; i++){
+        configuration.telemetry_gauge[i] = TELEMETRY_LAYOUT_DEFAULT;
+    }
+    for(uint8_t i = 0; i < N_CHARTS; i++){
+        configuration.telemetry_chart[i] = TELEMETRY_LAYOUT_DEFAULT;
+    }
     
     interrupter.mod = INTR_MOD_PW;
     
@@ -341,6 +348,17 @@ parameter_entry confparam[] = {
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_margin"     , configuration.grid_margin     , 10     ,100    ,0      ,callback_GridFunction       ,"Continuous limit [% of fuse]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_eff"        , configuration.grid_eff        , 50     ,100    ,0      ,callback_GridFunction       ,"Rectifier/driver efficiency [%]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_i2t_time"   , configuration.grid_i2t_time   , 1      ,60     ,0      ,callback_GridFunction       ,"I2t trip time at 150% fuse [s]")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g0"         , configuration.telemetry_gauge[0], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 0 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g1"         , configuration.telemetry_gauge[1], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 1 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g2"         , configuration.telemetry_gauge[2], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 2 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g3"         , configuration.telemetry_gauge[3], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 3 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g4"         , configuration.telemetry_gauge[4], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 4 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g5"         , configuration.telemetry_gauge[5], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 5 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g6"         , configuration.telemetry_gauge[6], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 6 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_c0"         , configuration.telemetry_chart[0], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry chart 0 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_c1"         , configuration.telemetry_chart[1], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry chart 1 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_c2"         , configuration.telemetry_chart[2], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry chart 2 assignment (0=none)")
+    ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_c3"         , configuration.telemetry_chart[3], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry chart 3 assignment (0=none)")
 };
 
 uint8_t get_conf_size(void) {
@@ -360,6 +378,7 @@ void eeprom_load(TERMINAL_HANDLE * handle){
     ramp.changed = pdTRUE;
     qcw_regenerate_ramp();
     init_telemetry();
+    telemetry_layout_apply();
     callback_temp_pid(confparam,0,handle);
     callback_ext_interrupter(confparam,0,handle);
     callback_ConfigFunction(confparam,0,handle);
@@ -1099,6 +1118,7 @@ uint8_t CMD_eeprom(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
         
 	}else if(strcmp(args[0], "load") == 0){
 		EEPROM_read_conf(confparam, PARAM_SIZE(confparam) ,0,handle);
+        telemetry_layout_apply();
         
         configure_interrupter();
 	    initialize_charging();
@@ -1371,6 +1391,7 @@ uint8_t CMD_bus(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
 uint8_t CMD_load_defaults(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
     ttprintf("Default parameters loaded\r\n");
     init_config();
+    init_telemetry();
     return TERM_CMD_EXIT_SUCCESS;
 }
 

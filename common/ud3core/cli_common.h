@@ -35,6 +35,7 @@
 
 #include <device.h>
 #include "cli_basic.h"
+#include "telemetry.h"
 
 /* RTOS includes. */
 #include "FreeRTOS.h"
@@ -222,7 +223,15 @@ struct config_struct{
     uint8_t grid_margin; /**< Continuous limit as % of fuse rating */
     uint8_t grid_eff; /**< Rectifier/driver efficiency in % */
     uint8_t grid_i2t_time; /**< I2t trip time at 150% fuse, in seconds */
+
+    /* Telemetry layout. 0 = slot empty, 1..N_TELE = telemetry index + 1,
+     * 0xFF = keep the built-in default. */
+    uint8_t telemetry_gauge[N_GAUGES];
+    uint8_t telemetry_chart[N_CHARTS];
 };
+
+/** @brief Config value meaning "leave the built-in telemetry default" */
+#define TELEMETRY_LAYOUT_DEFAULT 0xFF
 typedef struct config_struct cli_config;
 
 /**

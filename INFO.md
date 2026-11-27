@@ -163,7 +163,8 @@ Telemetry configuration.
 - **`telemetry list`** / **`telemetry ls`**: List available telemetry channels
 - **`telemetry gauge <n> [name]`**: Assign telemetry channel to gauge
 - **`telemetry chart <n> [name]`**: Assign telemetry channel to chart
-- **Source**: `common/ud3core/tasks/tsk_overlay.c:621`
+- **Persistence**: Assignments are stored in hidden `tele_g0..6` / `tele_c0..3` configuration fields. Run `eeprom save` to persist them; they are restored by `eeprom load` and at boot.
+- **Source**: `common/ud3core/tasks/tsk_overlay.c`
 
 ---
 

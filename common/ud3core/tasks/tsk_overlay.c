@@ -268,6 +268,65 @@ void init_telemetry(){
     
 }
 
+/**
+ * @brief Store the current gauge/chart layout in the persistent config
+ *
+ * Values are stored as 1..N_TELE (telemetry index + 1), 0 for an empty slot.
+ * This is called after a telemetry command changes the live layout; the
+ * normal eeprom save command then persists the values.
+ */
+void telemetry_layout_capture(void){
+    for(uint8_t slot = 0; slot < N_GAUGES; slot++){
+        uint8_t value = 0;
+        for(uint8_t i = 0; i < N_TELE; i++){
+            if(tt.a[i].gauge == slot){
+                value = i + 1;
+                break;
+            }
+        }
+        configuration.telemetry_gauge[slot] = value;
+    }
+    for(uint8_t slot = 0; slot < N_CHARTS; slot++){
+        uint8_t value = 0;
+        for(uint8_t i = 0; i < N_TELE; i++){
+            if(tt.a[i].chart == slot){
+                value = i + 1;
+                break;
+            }
+        }
+        configuration.telemetry_chart[slot] = value;
+    }
+}
+
+/**
+ * @brief Apply the saved gauge/chart layout after init_telemetry()
+ *
+ * 0xFF means the slot was never configured and keeps its built-in default.
+ * 0 clears the slot, and 1..N_TELE assigns telemetry item (value - 1).
+ */
+void telemetry_layout_apply(void){
+    for(uint8_t slot = 0; slot < N_GAUGES; slot++){
+        uint8_t value = configuration.telemetry_gauge[slot];
+        if(value == TELEMETRY_LAYOUT_DEFAULT) continue;
+        for(uint8_t i = 0; i < N_TELE; i++){
+            if(tt.a[i].gauge == slot) tt.a[i].gauge = TT_NO_TELEMETRY;
+        }
+        if(value >= 1 && value <= N_TELE){
+            tt.a[value - 1].gauge = slot;
+        }
+    }
+    for(uint8_t slot = 0; slot < N_CHARTS; slot++){
+        uint8_t value = configuration.telemetry_chart[slot];
+        if(value == TELEMETRY_LAYOUT_DEFAULT) continue;
+        for(uint8_t i = 0; i < N_TELE; i++){
+            if(tt.a[i].chart == slot) tt.a[i].chart = TT_NO_TELEMETRY;
+        }
+        if(value >= 1 && value <= N_TELE){
+            tt.a[value - 1].chart = slot;
+        }
+    }
+}
+
 void recalc_telemetry_limits(){
     tt.n.batt_v.max = configuration.r_top / 1000;
     tt.n.primary_i.max = ((5000ul * configuration.ct1_ratio) / configuration.ct1_burden)/100;
@@ -694,6 +753,7 @@ uint8_t CMD_telemetry(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
                 }
             }
             send_gauge_config(n,0,0,"none",handle);
+            telemetry_layout_capture();
             ttprintf("OK\r\n");
             return TERM_CMD_EXIT_SUCCESS;
         }
@@ -713,6 +773,7 @@ uint8_t CMD_telemetry(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
             ttprintf("Telemetry name not found\r\n"); 
         }else{
             tt.a[cnt].gauge = n;
+            telemetry_layout_capture();
             ttprintf("OK\r\n");
             send_gauge_config_for(tt.a + cnt, handle);
         }
@@ -731,6 +792,7 @@ uint8_t CMD_telemetry(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
                 }
             }
             send_chart_config(n,0,0,0,TT_UNIT_NONE,"none",handle);
+            telemetry_layout_capture();
             ttprintf("OK\r\n");
             return TERM_CMD_EXIT_SUCCESS;
         }
@@ -748,6 +810,7 @@ uint8_t CMD_telemetry(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
             ttprintf("Telemetry name not found\r\n");
         }else{
             tt.a[cnt].chart = n;
+            telemetry_layout_capture();
             ttprintf("OK\r\n");
             send_chart_config_for(tt.a + cnt, handle);
         }

@@ -68,6 +68,8 @@ void tsk_overlay_chart_start();
  * Sets up telemetry data structures and limits.
  */
 void init_telemetry();
+void telemetry_layout_apply(void);
+void telemetry_layout_capture(void);
 
 /**
  * @brief Start overlay task for specified terminal

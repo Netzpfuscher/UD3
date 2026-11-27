@@ -353,7 +353,8 @@ Adding a telemetry item requires:
 3. Update the value in the appropriate task.
 
 `N_TELE` is derived from `sizeof(TELE_HUMAN)`, so array access iterates the new
-field automatically.
+field automatically. The grid limiter contributes `Grid_I` (estimated grid
+current) and `Grid_scale` (effective duty scale) telemetry sources.
 
 The gauge/chart layout is persistent. The `telemetry` command calls
 `telemetry_layout_capture()` to store each slot as a telemetry index + 1 (0 for

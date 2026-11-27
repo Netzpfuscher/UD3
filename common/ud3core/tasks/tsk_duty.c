@@ -50,6 +50,7 @@ static void grid_trip(void){
     grid_scale = 0;
     tt.n.i2t_i.value = 100;
     tt.n.grid_i.value = (int32_t)(grid_i_est * 10.0f);
+    tt.n.grid_scale.value = 0;
     alarm_push(ALM_PRIO_CRITICAL, "GRID: Fuse I2t limit exceeded", (int32_t)(grid_i_est * 10.0f));
     interrupter_kill();
     bus_command = BUS_COMMAND_OFF;
@@ -68,6 +69,7 @@ void grid_regulator_reset(void){
     grid_severe_ms = 0;
     tt.n.i2t_i.value = 0;
     tt.n.grid_i.value = 0;
+    tt.n.grid_scale.value = 1000;
 }
 
 uint16_t grid_regulator_get_scale(void){
@@ -142,6 +144,7 @@ void grid_regulator_update(void){
     if(pct > 100) pct = 100;
     tt.n.i2t_i.value = pct;
     tt.n.grid_i.value = (int32_t)(grid_i_est * 10.0f);
+    tt.n.grid_scale.value = grid_scale;
 
     if(grid_heat >= heat_limit){
         grid_trip();

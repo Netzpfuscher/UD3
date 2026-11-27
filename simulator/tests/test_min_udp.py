@@ -743,7 +743,7 @@ def test_grid_limiter_active(client: MinUdpClient) -> None:
 @test("Telemetry layout survives eeprom save/load")
 def test_telemetry_layout_eeprom(client: MinUdpClient) -> None:
     client.connect_socket()
-    client.cli(b"telemetry gauge 0 Grid\r", 1.0)
+    client.cli(b"telemetry gauge 0 Grid_I\r", 1.0)
     client.cli(b"telemetry chart 1 Primary\r", 1.0)
     client.cli(b"eeprom save\r", 1.5)
 
@@ -764,6 +764,9 @@ def test_telemetry_layout_eeprom(client: MinUdpClient) -> None:
 @test("Interactive telemetry editor")
 def test_telemetry_editor(client: MinUdpClient) -> None:
     client.connect_socket()
+    sources = client.cli(b"telemetry ls\r", 1.0)
+    check(b"Grid_I" in sources, f"grid current source missing; got {sources[:200]!r}")
+    check(b"Grid_scale" in sources, f"grid scale source missing; got {sources[:200]!r}")
     client.send_app(0, b"telemetry\r")
     time.sleep(0.8)
     text = b"".join(f.payload for f in client.recv(0.5) if f.app_id == 0)

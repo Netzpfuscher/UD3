@@ -92,7 +92,7 @@ void init_telemetry(){
     tt.n.i2t_i.chart = TT_NO_TELEMETRY;
     tt.n.i2t_i.gauge = TT_NO_TELEMETRY;
 
-    tt.n.grid_i.name = "Grid";
+    tt.n.grid_i.name = "Grid_I";
     tt.n.grid_i.value = 0;
     tt.n.grid_i.min = 0;
     tt.n.grid_i.max = 100;
@@ -264,6 +264,18 @@ void init_telemetry(){
     tt.n.dutycycle.resend_time = TT_FAST;
     tt.n.dutycycle.chart = TT_NO_TELEMETRY;
     tt.n.dutycycle.gauge = 6;
+
+    tt.n.grid_scale.name = "Grid_scale";
+    tt.n.grid_scale.value = 0;
+    tt.n.grid_scale.min = 0;
+    tt.n.grid_scale.max = 1000;
+    tt.n.grid_scale.offset = 0;
+    tt.n.grid_scale.unit = TT_UNIT_PERCENT;
+    tt.n.grid_scale.divider = 10;
+    tt.n.grid_scale.high_res = pdFALSE;
+    tt.n.grid_scale.resend_time = TT_FAST;
+    tt.n.grid_scale.chart = TT_NO_TELEMETRY;
+    tt.n.grid_scale.gauge = TT_NO_TELEMETRY;
     
     recalc_telemetry_limits();
     
@@ -346,6 +358,7 @@ void recalc_telemetry_limits(){
     tt.n.avg_power.max = ((configuration.r_top / 1000) * max_current) / tt.n.avg_power.divider;
     tt.n.dutycycle.max = configuration.max_tr_duty/10;
     tt.n.grid_i.max = configuration.grid_fuse ? configuration.grid_fuse : 100;
+    tt.n.grid_scale.max = 1000;
 }
 
 

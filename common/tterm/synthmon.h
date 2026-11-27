@@ -27,5 +27,6 @@
 #include "TTerm.h"
 
 uint8_t REGISTER_synthmon(TermCommandDescriptor *desc);
+uint8_t CMD_telemetry_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **args);
 
 #endif

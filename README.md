@@ -57,6 +57,7 @@ UD3 is a comprehensive controller for **DRSSTC** (Dual Resonant Solid State Tesl
 - **Multi-user command-line** over MIN protocol
 - **Serial interface** with VT100 terminal support
 - Compatible with **Teslaterm** control software
+- Interactive telemetry editor for assigning gauges/charts and viewing live values
 
 ## Getting Started
 

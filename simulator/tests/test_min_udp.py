@@ -761,6 +761,54 @@ def test_telemetry_layout_eeprom(client: MinUdpClient) -> None:
     check(b"Chart 1: Primary" in text, f"chart layout was not restored; got {text[:200]!r}")
 
 
+@test("Interactive telemetry editor")
+def test_telemetry_editor(client: MinUdpClient) -> None:
+    client.connect_socket()
+    client.send_app(0, b"telemetry\r")
+    time.sleep(0.8)
+    text = b"".join(f.payload for f in client.recv(0.5) if f.app_id == 0)
+    check(b"TELEMETRY LAYOUT" in text, f"telemetry editor did not open; got {text[:200]!r}")
+
+    client.send_app(0, b"\r")          # open the picker for the selected slot
+    time.sleep(0.4)
+    text = b"".join(f.payload for f in client.recv(0.3) if f.app_id == 0)
+    check(b"ASSIGN" in text, f"telemetry picker did not open; got {text[:200]!r}")
+
+    client.send_app(0, b"\x1b[B")      # select another telemetry item
+    time.sleep(0.3)
+    client.recv(0.2)
+    client.send_app(0, b"\r")          # assign it
+    time.sleep(0.5)
+    text = b"".join(f.payload for f in client.recv(0.3) if f.app_id == 0)
+    check(b"TELEMETRY LAYOUT" in text, "telemetry editor did not return after assignment")
+
+    client.send_app(0, b"v")            # live telemetry view
+    time.sleep(0.4)
+    text = b"".join(f.payload for f in client.recv(0.3) if f.app_id == 0)
+    check(b"LIVE TELEMETRY" in text, f"live telemetry view missing; got {text[:200]!r}")
+
+    client.send_app(0, b"q")
+    time.sleep(0.5)
+    client.recv(0.3)
+    text = client.cli(b"help\r", 1.5)
+    check(b"TTerm" in text or b"Commands available" in text,
+          "CLI did not recover after telemetry editor")
+
+    # The editor's assignment must be captured for the normal eeprom save.
+    before = client.cli(b"telemetry list\r", 1.0)
+    gauge_line = next(
+        (line for line in before.splitlines() if line.startswith(b"Gauge 0:")),
+        None,
+    )
+    check(gauge_line is not None, f"Gauge 0 missing from list; got {before[:200]!r}")
+    client.cli(b"eeprom save\r", 1.5)
+    client.cli(b"load_default\r", 1.5)
+    client.cli(b"eeprom load\r", 1.5)
+    after = client.cli(b"telemetry list\r", 1.0)
+    check(gauge_line in after,
+          f"editor assignment was not persisted; expected {gauge_line!r}, got {after[:200]!r}")
+
+
 # ---------------------------------------------------------------------------
 # Simulator lifecycle / runner
 # ---------------------------------------------------------------------------

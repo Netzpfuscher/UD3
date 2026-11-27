@@ -399,8 +399,9 @@ map/block sizes, IDs and flash offsets are checked before writing.
 
 `tterm/` provides a VT100 terminal, line editor/history/autocomplete, command
 registration, and terminal "programs" (status monitor, synth monitor, top,
-wizard, nvmmon). Each CLI port has a `TERMINAL_HANDLE` and a stream buffer; a
-dedicated task feeds bytes into `TERM_processBuffer()`.
+wizard, nvmmon, and the interactive `telemetry` layout/live-value editor).
+Each CLI port has a `TERMINAL_HANDLE` and a stream buffer; a dedicated task
+feeds bytes into `TERM_processBuffer()`.
 
 The parameter system (`cli_basic.*`) binds names to typed variables. Parameters
 are either `PARAM_CONFIG` (saved to EEPROM) or `PARAM_DEFAULT` (runtime only).

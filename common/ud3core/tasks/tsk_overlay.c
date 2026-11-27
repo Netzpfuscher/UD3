@@ -55,6 +55,7 @@
 /* `#START USER_INCLUDE SECTION` */
 #include "cli_common.h"
 #include "telemetry.h"
+#include "synthmon.h"
 #include "tsk_analog.h"
 #include "tsk_cli.h"
 #include <project.h>
@@ -693,11 +694,16 @@ uint8_t CMD_tterm(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
 uint8_t CMD_telemetry(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){ 
     
     
-    if(argCount==0 || strcmp(args[0], "-?") == 0){
-        ttprintf(   "Usage: telemetry list\r\n"
+    if(argCount==0){
+        return CMD_telemetry_main(handle, 0, NULL);
+    }
+    if(strcmp(args[0], "-?") == 0){
+        ttprintf(   "Usage: telemetry\r\n"
+                    "       telemetry list\r\n"
                     "       telemetry ls\r\n"
                     "       telemetry gauge n [name]\r\n"
-                    "       telemetry chart n [name]\r\n");
+                    "       telemetry chart n [name]\r\n"
+                    "\r\nWithout arguments, opens the interactive telemetry editor.\r\n");
         return TERM_CMD_EXIT_SUCCESS;
     } 
     

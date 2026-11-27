@@ -34,6 +34,8 @@
 #include "NoteMapper.h"
 #include "DutyCompressor.h"
 #include "tasks/tsk_sid.h"
+#include "tasks/tsk_overlay.h"
+#include "helper/teslaterm.h"
 #include "nvm.h"
 
 #define APP_NAME        "synthmon"
@@ -827,4 +829,369 @@ uint8_t CMD_nvmmon_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **args) 
 		vPortFree(prog);
 	}
 	return returnCode;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────── */
+/* Interactive telemetry layout editor                                        */
+/* ─────────────────────────────────────────────────────────────────────────── */
+
+#define TELE_TOTAL_SLOTS   (N_GAUGES + N_CHARTS)
+#define TELE_PICKER_VISIBLE 15
+
+typedef enum {
+	TELE_VIEW_LAYOUT = 0,
+	TELE_VIEW_PICKER,
+	TELE_VIEW_LIVE
+} tele_view_t;
+
+typedef struct {
+	uint8_t  view;
+	uint8_t  slot;
+	int16_t  picker_index;
+	int16_t  picker_top;
+	char     status[48];
+} telemetry_app_state_t;
+
+static uint8_t tele_slot_is_chart(uint8_t slot) {
+	return slot >= N_GAUGES;
+}
+
+static uint8_t tele_slot_number(uint8_t slot) {
+	return tele_slot_is_chart(slot) ? (slot - N_GAUGES) : slot;
+}
+
+static const char *tele_slot_kind(uint8_t slot) {
+	return tele_slot_is_chart(slot) ? "Chart" : "Gauge";
+}
+
+static int8_t tele_slot_assignment(uint8_t slot) {
+	uint8_t chart = tele_slot_is_chart(slot);
+	for(uint8_t i = 0; i < N_TELE; i++){
+		int8_t assigned = chart ? tt.a[i].chart : tt.a[i].gauge;
+		if(assigned == (int8_t)slot) return (int8_t)i;
+	}
+	return -1;
+}
+
+static void tele_slot_clear(uint8_t slot) {
+	uint8_t chart = tele_slot_is_chart(slot);
+	for(uint8_t i = 0; i < N_TELE; i++){
+		if(chart){
+			if(tt.a[i].chart == (int8_t)slot) tt.a[i].chart = TT_NO_TELEMETRY;
+		}else{
+			if(tt.a[i].gauge == (int8_t)slot) tt.a[i].gauge = TT_NO_TELEMETRY;
+		}
+	}
+}
+
+static void tele_slot_assign(uint8_t slot, int16_t item) {
+	uint8_t chart = tele_slot_is_chart(slot);
+	tele_slot_clear(slot);
+	if(item >= 0 && item < (int16_t)N_TELE){
+		if(chart) tt.a[item].chart = (int8_t)slot;
+		else      tt.a[item].gauge = (int8_t)slot;
+	}
+	telemetry_layout_capture();
+}
+
+static void tele_print_value(TERMINAL_HANDLE *handle, const TELE *item) {
+	if(item->divider > 1){
+		ttprintf("%.2f", (float)item->value / (float)item->divider);
+	}else{
+		ttprintf("%i", item->value);
+	}
+	if(item->unit != TT_UNIT_NONE){
+		ttprintf(" %s", units[item->unit]);
+	}
+}
+
+static void tele_print_layout(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
+	ttprintf("+-- TELEMETRY LAYOUT ------------------------------------------------------+\r\n");
+	ttprintf("| %s[UP/DOWN]%s select  %s[Enter]%s assign  %s[n]%s clear  %s[v]%s live  %s[q]%s quit\r\n",
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+
+	ttprintf("| %sGAUGES%s                                                                  |\r\n",
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	for(uint8_t g = 0; g < N_GAUGES; g++){
+		int8_t item = tele_slot_assignment(g);
+		uint8_t selected = (state->slot == g);
+		ttprintf("| %s%c Gauge %u:%s ",
+			selected ? TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN) :
+			           TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_WHITE),
+			selected ? '>' : ' ', g,
+			TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+		if(item >= 0){
+			ttprintf("%-14.14s ", tt.a[item].name);
+			tele_print_value(handle, &tt.a[item]);
+		}else{
+			ttprintf("%-14s", "(none)");
+		}
+		ttprintf("\r\n");
+	}
+
+	ttprintf("| %sCHARTS%s                                                                  |\r\n",
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	for(uint8_t c = 0; c < N_CHARTS; c++){
+		uint8_t slot = N_GAUGES + c;
+		int8_t item = tele_slot_assignment(slot);
+		uint8_t selected = (state->slot == slot);
+		ttprintf("| %s%c Chart %u:%s ",
+			selected ? TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN) :
+			           TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_WHITE),
+			selected ? '>' : ' ', c,
+			TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+		if(item >= 0){
+			ttprintf("%-14.14s ", tt.a[item].name);
+			tele_print_value(handle, &tt.a[item]);
+		}else{
+			ttprintf("%-14s", "(none)");
+		}
+		ttprintf("\r\n");
+	}
+
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("| %s", state->status[0] ? state->status : "Use 'eeprom save' to persist the layout");
+	ttprintf("%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void tele_print_live(TERMINAL_HANDLE *handle) {
+	ttprintf("+-- LIVE TELEMETRY --------------------------------------------------------+\r\n");
+	ttprintf("| %s[UP/DOWN]%s not used here  %s[v]%s layout  %s[q]%s quit\r\n",
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("| %s #  %-14s %-14s  Assign%s\r\n",
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN),
+		"Name", "Value",
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	for(uint8_t i = 0; i < N_TELE; i++){
+		ttprintf("| %2u %-14.14s ", i + 1, tt.a[i].name);
+		tele_print_value(handle, &tt.a[i]);
+		ttprintf("  ");
+		if(tt.a[i].gauge >= 0) ttprintf("G%i ", tt.a[i].gauge);
+		if(tt.a[i].chart >= 0) ttprintf("C%i", tt.a[i].chart);
+		ttprintf("\r\n");
+	}
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void tele_print_picker(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
+	uint8_t slot = state->slot;
+	int16_t total = (int16_t)N_TELE + 1;
+	int16_t top = state->picker_top;
+
+	if(state->picker_index < top) top = state->picker_index;
+	if(state->picker_index >= top + TELE_PICKER_VISIBLE) top = state->picker_index - TELE_PICKER_VISIBLE + 1;
+	if(top > total - TELE_PICKER_VISIBLE) top = total - TELE_PICKER_VISIBLE;
+	if(top < 0) top = 0;
+	state->picker_top = top;
+
+	ttprintf("+-- ASSIGN %s %u --------------------------------------------------------+\r\n",
+		tele_slot_kind(slot), tele_slot_number(slot));
+	ttprintf("| %s[UP/DOWN]%s source  %s[Enter]%s assign  %s[n]%s none  %s[Esc]%s back  %s[q]%s quit\r\n",
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
+		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
+		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+
+	for(int16_t row = top; row < top + TELE_PICKER_VISIBLE && row < total; row++){
+		uint8_t selected = (row == state->picker_index);
+		ttprintf("| %s%c ",
+			selected ? TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN) :
+			           TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_WHITE),
+			selected ? '>' : ' ');
+		if(row == 0){
+			ttprintf("%s(none)%s", selected ? "" : "", "");
+		}else{
+			int8_t item = row - 1;
+			int8_t current = tele_slot_assignment(slot);
+			ttprintf("%c %-14.14s ", current == item ? '*' : ' ', tt.a[item].name);
+			tele_print_value(handle, &tt.a[item]);
+		}
+		ttprintf("%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	}
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("| %s", state->status[0] ? state->status : "Layout changes are kept in RAM until 'eeprom save'");
+	ttprintf("%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void telemetry_app_draw(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
+	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
+	if(state->view == TELE_VIEW_LAYOUT) tele_print_layout(handle, state);
+	else if(state->view == TELE_VIEW_LIVE) tele_print_live(handle);
+	else tele_print_picker(handle, state);
+}
+
+static void telemetry_app_open_picker(telemetry_app_state_t *state) {
+	int8_t current = tele_slot_assignment(state->slot);
+	state->view = TELE_VIEW_PICKER;
+	state->picker_index = (current >= 0) ? current + 1 : 0;
+	state->picker_top = 0;
+	state->status[0] = 0;
+}
+
+static void telemetry_app_clear_slot(telemetry_app_state_t *state) {
+	tele_slot_clear(state->slot);
+	telemetry_layout_capture();
+	snprintf(state->status, sizeof(state->status), "Cleared %s %u",
+		tele_slot_kind(state->slot), tele_slot_number(state->slot));
+}
+
+static uint8_t INPUT_telemetry_app(TERMINAL_HANDLE *handle, uint16_t c) {
+	if(handle->currProgram->inputStream == NULL) return TERM_CMD_EXIT_SUCCESS;
+	telemetry_app_state_t *state = (telemetry_app_state_t *)handle->currProgram->userData;
+
+	if(c == 'q' || c == CTRL_C){
+		c = CTRL_C;
+		xStreamBufferSend(handle->currProgram->inputStream, &c, 1, 20);
+		return TERM_CMD_EXIT_SUCCESS;
+	}
+
+	if(state->view == TELE_VIEW_LAYOUT){
+		switch(c){
+			case _VT100_CURSOR_UP:
+				if(state->slot > 0) state->slot--;
+				state->status[0] = 0;
+				return TERM_CMD_CONTINUE;
+			case _VT100_CURSOR_DOWN:
+				if(state->slot + 1 < TELE_TOTAL_SLOTS) state->slot++;
+				state->status[0] = 0;
+				return TERM_CMD_CONTINUE;
+			case '\r':
+				telemetry_app_open_picker(state);
+				return TERM_CMD_CONTINUE;
+			case 'n':
+			case 'd':
+				telemetry_app_clear_slot(state);
+				return TERM_CMD_CONTINUE;
+			case 'v':
+			case '\t':
+				state->view = TELE_VIEW_LIVE;
+				state->status[0] = 0;
+				return TERM_CMD_CONTINUE;
+			case 's':
+				snprintf(state->status, sizeof(state->status), "Run 'eeprom save' to persist this layout");
+				return TERM_CMD_CONTINUE;
+			default:
+				return TERM_CMD_CONTINUE;
+		}
+	}
+
+	if(state->view == TELE_VIEW_PICKER){
+		int16_t total = (int16_t)N_TELE + 1;
+		switch(c){
+			case _VT100_CURSOR_UP:
+				if(state->picker_index > 0) state->picker_index--;
+				return TERM_CMD_CONTINUE;
+			case _VT100_CURSOR_DOWN:
+				if(state->picker_index + 1 < total) state->picker_index++;
+				return TERM_CMD_CONTINUE;
+			case 'n':
+				state->picker_index = 0;
+				return TERM_CMD_CONTINUE;
+			case '\r':
+				tele_slot_assign(state->slot, state->picker_index == 0 ? -1 : state->picker_index - 1);
+				snprintf(state->status, sizeof(state->status), "Assigned %s %u",
+					tele_slot_kind(state->slot), tele_slot_number(state->slot));
+				state->view = TELE_VIEW_LAYOUT;
+				return TERM_CMD_CONTINUE;
+			case 27:
+			case _VT100_CURSOR_BACK:
+				state->view = TELE_VIEW_LAYOUT;
+				return TERM_CMD_CONTINUE;
+			default:
+				return TERM_CMD_CONTINUE;
+		}
+	}
+
+	if(c == 'v' || c == '\t'){
+		state->view = TELE_VIEW_LAYOUT;
+	}
+	return TERM_CMD_CONTINUE;
+}
+
+static void TASK_telemetry_app(void *pvParameters) {
+	TERMINAL_HANDLE *handle = (TERMINAL_HANDLE *)pvParameters;
+	telemetry_app_state_t *state = (telemetry_app_state_t *)handle->currProgram->userData;
+	char c = 0;
+
+	TERM_sendVT100Code(handle, _VT100_CURSOR_DISABLE, 0);
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+
+	do {
+		telemetry_app_draw(handle, state);
+		xStreamBufferReceive(handle->currProgram->inputStream, &c, sizeof(c), pdMS_TO_TICKS(300));
+	} while(c != CTRL_C);
+
+	TERM_sendVT100Code(handle, _VT100_CURSOR_ENABLE, 0);
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+	vPortFree(state);
+	TERM_killProgramm(handle);
+}
+
+uint8_t CMD_telemetry_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **args) {
+	(void)argCount;
+	(void)args;
+
+	telemetry_app_state_t *state = pvPortMalloc(sizeof(telemetry_app_state_t));
+	if(state == NULL){
+		ttprintf("Out of memory\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	state->view = TELE_VIEW_LAYOUT;
+	state->slot = 0;
+	state->picker_index = 0;
+	state->picker_top = 0;
+	state->status[0] = 0;
+
+	TermProgram *prog = pvPortMalloc(sizeof(TermProgram));
+	if(prog == NULL){
+		vPortFree(state);
+		ttprintf("Out of memory\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	prog->inputHandler = INPUT_telemetry_app;
+	prog->args = NULL;
+	prog->argCount = 0;
+	prog->userData = state;
+
+	TERM_sendVT100Code(handle, _VT100_RESET, 0);
+	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
+
+	if(xTaskCreate(TASK_telemetry_app, "telemetry", APP_STACK + 50, handle, tskIDLE_PRIORITY + 1, &prog->task) == pdFALSE){
+		vPortFree(state);
+		vPortFree(prog);
+		ttprintf("Failed to start telemetry editor\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	TERM_attachProgramm(handle, prog);
+	return TERM_CMD_EXIT_PROC_STARTED;
 }

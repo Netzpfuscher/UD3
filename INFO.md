@@ -158,13 +158,20 @@ Control Teslaterm/MQTT mode.
 - **`alarm` flag**: Enable alarm forwarding to terminal
 - **Source**: `common/ud3core/tasks/tsk_overlay.c:583`
 
-#### `telemetry <subcommand> [args]`
-Telemetry configuration.
-- **`telemetry list`** / **`telemetry ls`**: List available telemetry channels
+#### `telemetry [subcommand]`
+Interactive telemetry layout editor and telemetry reference.
+- **`telemetry`**: Open the interactive editor (like `nvmmon`)
+  - **UP/DOWN**: select a gauge or chart slot
+  - **Enter**: choose a telemetry source from the live picker
+  - **n / d**: clear the selected slot
+  - **v / TAB**: switch to the live telemetry value view
+  - **q / CTRL+C**: leave the editor
+  - The footer reminds you to run `eeprom save` to persist changes.
+- **`telemetry list`** / **`telemetry ls`**: List available telemetry channels and current assignments
 - **`telemetry gauge <n> [name]`**: Assign telemetry channel to gauge
 - **`telemetry chart <n> [name]`**: Assign telemetry channel to chart
 - **Persistence**: Assignments are stored in hidden `tele_g0..6` / `tele_c0..3` configuration fields. Run `eeprom save` to persist them; they are restored by `eeprom load` and at boot.
-- **Source**: `common/ud3core/tasks/tsk_overlay.c`
+- **Source**: `common/tterm/synthmon.c`, `common/ud3core/tasks/tsk_overlay.c`
 
 ---
 

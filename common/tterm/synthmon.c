@@ -836,7 +836,8 @@ uint8_t CMD_nvmmon_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **args) 
 /* ─────────────────────────────────────────────────────────────────────────── */
 
 #define TELE_TOTAL_SLOTS   (N_GAUGES + N_CHARTS)
-#define TELE_PICKER_VISIBLE 15
+#define TELE_PICKER_VISIBLE 10
+#define TELE_LIVE_VISIBLE 14
 
 typedef enum {
 	TELE_VIEW_LAYOUT = 0,
@@ -849,6 +850,8 @@ typedef struct {
 	uint8_t  slot;
 	int16_t  picker_index;
 	int16_t  picker_top;
+	int16_t  live_index;
+	int16_t  live_top;
 	char     status[48];
 } telemetry_app_state_t;
 
@@ -884,13 +887,16 @@ static void tele_slot_clear(uint8_t slot) {
 	}
 }
 
-static void tele_slot_assign(uint8_t slot, int16_t item) {
+static void tele_send_slot_config(TERMINAL_HANDLE *handle, uint8_t slot, int16_t item);
+
+static void tele_slot_assign(TERMINAL_HANDLE *handle, uint8_t slot, int16_t item) {
 	uint8_t chart = tele_slot_is_chart(slot);
 	tele_slot_clear(slot);
 	if(item >= 0 && item < (int16_t)N_TELE){
 		if(chart) tt.a[item].chart = (int8_t)slot;
 		else      tt.a[item].gauge = (int8_t)slot;
 	}
+	tele_send_slot_config(handle, slot, item);
 	telemetry_layout_capture();
 }
 
@@ -903,6 +909,43 @@ static void tele_print_value(TERMINAL_HANDLE *handle, const TELE *item) {
 	if(item->unit != TT_UNIT_NONE){
 		ttprintf(" %s", units[item->unit]);
 	}
+}
+
+static void tele_send_slot_config(TERMINAL_HANDLE *handle, uint8_t slot, int16_t item) {
+	uint8_t chart = tele_slot_is_chart(slot);
+	if(item >= 0 && item < (int16_t)N_TELE){
+		TELE *source = &tt.a[item];
+		if(chart){
+			if(source->high_res){
+				send_chart_config32(slot, source->min, source->max, source->offset,
+					source->divider, source->unit, source->name, handle);
+			}else{
+				send_chart_config(slot, source->min, source->max, source->offset,
+					source->unit, source->name, handle);
+			}
+		}else{
+			if(source->high_res){
+				send_gauge_config32(slot, source->min, source->max,
+					source->divider, source->name, handle);
+			}else{
+				send_gauge_config(slot, source->min, source->max,
+					source->name, handle);
+			}
+		}
+	}else{
+		if(chart){
+			send_chart_config(slot, 0, 0, 0, TT_UNIT_NONE, "none", handle);
+		}else{
+			send_gauge_config(slot, 0, 0, "none", handle);
+		}
+	}
+}
+
+static void tele_switch_view(TERMINAL_HANDLE *handle, telemetry_app_state_t *state, tele_view_t view) {
+	if(state->view != view){
+		TERM_sendVT100Code(handle, _VT100_CLS, 0);
+	}
+	state->view = view;
 }
 
 static void tele_print_layout(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
@@ -968,9 +1011,16 @@ static void tele_print_layout(TERMINAL_HANDLE *handle, telemetry_app_state_t *st
 	ttprintf("\x1b[J");
 }
 
-static void tele_print_live(TERMINAL_HANDLE *handle) {
+static void tele_print_live(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
+	int16_t top = state->live_top;
+	if(state->live_index < top) top = state->live_index;
+	if(state->live_index >= top + TELE_LIVE_VISIBLE) top = state->live_index - TELE_LIVE_VISIBLE + 1;
+	if(top > (int16_t)N_TELE - TELE_LIVE_VISIBLE) top = (int16_t)N_TELE - TELE_LIVE_VISIBLE;
+	if(top < 0) top = 0;
+	state->live_top = top;
+
 	ttprintf("+-- LIVE TELEMETRY --------------------------------------------------------+\r\n");
-	ttprintf("| %s[UP/DOWN]%s not used here  %s[v]%s layout  %s[q]%s quit\r\n",
+	ttprintf("| %s[UP/DOWN]%s scroll  %s[v]%s layout  %s[q]%s quit\r\n",
 		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
 		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0),
 		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW),
@@ -982,13 +1032,18 @@ static void tele_print_live(TERMINAL_HANDLE *handle) {
 		TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN),
 		"Name", "Value",
 		TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
-	for(uint8_t i = 0; i < N_TELE; i++){
-		ttprintf("| %2u %-14.14s ", i + 1, tt.a[i].name);
+	for(int16_t i = top; i < top + TELE_LIVE_VISIBLE && i < (int16_t)N_TELE; i++){
+		uint8_t selected = (state->live_index == i);
+		ttprintf("| %s%c%2u ",
+			selected ? TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN) :
+			           TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_WHITE),
+			selected ? '>' : ' ', i + 1);
+		ttprintf("%-14.14s ", tt.a[i].name);
 		tele_print_value(handle, &tt.a[i]);
 		ttprintf("  ");
 		if(tt.a[i].gauge >= 0) ttprintf("G%i ", tt.a[i].gauge);
 		if(tt.a[i].chart >= 0) ttprintf("C%i", tt.a[i].chart);
-		ttprintf("\r\n");
+		ttprintf("%s\r\n", TERM_getVT100Code(_VT100_RESET_ATTRIB, 0));
 	}
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("\x1b[J");
@@ -1046,20 +1101,21 @@ static void tele_print_picker(TERMINAL_HANDLE *handle, telemetry_app_state_t *st
 static void telemetry_app_draw(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
 	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
 	if(state->view == TELE_VIEW_LAYOUT) tele_print_layout(handle, state);
-	else if(state->view == TELE_VIEW_LIVE) tele_print_live(handle);
+	else if(state->view == TELE_VIEW_LIVE) tele_print_live(handle, state);
 	else tele_print_picker(handle, state);
 }
 
-static void telemetry_app_open_picker(telemetry_app_state_t *state) {
+static void telemetry_app_open_picker(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
 	int8_t current = tele_slot_assignment(state->slot);
-	state->view = TELE_VIEW_PICKER;
+	tele_switch_view(handle, state, TELE_VIEW_PICKER);
 	state->picker_index = (current >= 0) ? current + 1 : 0;
 	state->picker_top = 0;
 	state->status[0] = 0;
 }
 
-static void telemetry_app_clear_slot(telemetry_app_state_t *state) {
+static void telemetry_app_clear_slot(TERMINAL_HANDLE *handle, telemetry_app_state_t *state) {
 	tele_slot_clear(state->slot);
+	tele_send_slot_config(handle, state->slot, -1);
 	telemetry_layout_capture();
 	snprintf(state->status, sizeof(state->status), "Cleared %s %u",
 		tele_slot_kind(state->slot), tele_slot_number(state->slot));
@@ -1086,15 +1142,17 @@ static uint8_t INPUT_telemetry_app(TERMINAL_HANDLE *handle, uint16_t c) {
 				state->status[0] = 0;
 				return TERM_CMD_CONTINUE;
 			case '\r':
-				telemetry_app_open_picker(state);
+				telemetry_app_open_picker(handle, state);
 				return TERM_CMD_CONTINUE;
 			case 'n':
 			case 'd':
-				telemetry_app_clear_slot(state);
+				telemetry_app_clear_slot(handle, state);
 				return TERM_CMD_CONTINUE;
 			case 'v':
 			case '\t':
-				state->view = TELE_VIEW_LIVE;
+				state->live_index = 0;
+				state->live_top = 0;
+				tele_switch_view(handle, state, TELE_VIEW_LIVE);
 				state->status[0] = 0;
 				return TERM_CMD_CONTINUE;
 			case 's':
@@ -1118,22 +1176,35 @@ static uint8_t INPUT_telemetry_app(TERMINAL_HANDLE *handle, uint16_t c) {
 				state->picker_index = 0;
 				return TERM_CMD_CONTINUE;
 			case '\r':
-				tele_slot_assign(state->slot, state->picker_index == 0 ? -1 : state->picker_index - 1);
+				tele_slot_assign(handle, state->slot, state->picker_index == 0 ? -1 : state->picker_index - 1);
 				snprintf(state->status, sizeof(state->status), "Assigned %s %u",
 					tele_slot_kind(state->slot), tele_slot_number(state->slot));
-				state->view = TELE_VIEW_LAYOUT;
+				tele_switch_view(handle, state, TELE_VIEW_LAYOUT);
 				return TERM_CMD_CONTINUE;
 			case 27:
 			case _VT100_CURSOR_BACK:
-				state->view = TELE_VIEW_LAYOUT;
+				tele_switch_view(handle, state, TELE_VIEW_LAYOUT);
 				return TERM_CMD_CONTINUE;
 			default:
 				return TERM_CMD_CONTINUE;
 		}
 	}
 
-	if(c == 'v' || c == '\t'){
-		state->view = TELE_VIEW_LAYOUT;
+	if(state->view == TELE_VIEW_LIVE){
+		switch(c){
+			case _VT100_CURSOR_UP:
+				if(state->live_index > 0) state->live_index--;
+				return TERM_CMD_CONTINUE;
+			case _VT100_CURSOR_DOWN:
+				if(state->live_index + 1 < (int16_t)N_TELE) state->live_index++;
+				return TERM_CMD_CONTINUE;
+			case 'v':
+			case '\t':
+				tele_switch_view(handle, state, TELE_VIEW_LAYOUT);
+				return TERM_CMD_CONTINUE;
+			default:
+				return TERM_CMD_CONTINUE;
+		}
 	}
 	return TERM_CMD_CONTINUE;
 }
@@ -1170,6 +1241,8 @@ uint8_t CMD_telemetry_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **arg
 	state->slot = 0;
 	state->picker_index = 0;
 	state->picker_top = 0;
+	state->live_index = 0;
+	state->live_top = 0;
 	state->status[0] = 0;
 
 	TermProgram *prog = pvPortMalloc(sizeof(TermProgram));

@@ -781,11 +781,14 @@ def test_telemetry_editor(client: MinUdpClient) -> None:
     time.sleep(0.5)
     text = b"".join(f.payload for f in client.recv(0.3) if f.app_id == 0)
     check(b"TELEMETRY LAYOUT" in text, "telemetry editor did not return after assignment")
+    check(b"\xff" in text, "no gauge/chart configuration frame after assignment")
+    check(b"\x1b[2J" in text, "screen was not cleared when returning to the layout")
 
     client.send_app(0, b"v")            # live telemetry view
     time.sleep(0.4)
     text = b"".join(f.payload for f in client.recv(0.3) if f.app_id == 0)
     check(b"LIVE TELEMETRY" in text, f"live telemetry view missing; got {text[:200]!r}")
+    check(b"\x1b[2J" in text, "screen was not cleared when switching to live view")
 
     client.send_app(0, b"q")
     time.sleep(0.5)

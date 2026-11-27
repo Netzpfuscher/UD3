@@ -164,9 +164,11 @@ Interactive telemetry layout editor and telemetry reference.
   - **UP/DOWN**: select a gauge or chart slot
   - **Enter**: choose a telemetry source from the live picker
   - **n / d**: clear the selected slot
-  - **v / TAB**: switch to the live telemetry value view
+  - **v / TAB**: switch to the live telemetry value view (UP/DOWN scrolls the list)
+  - The source picker shows up to 10 entries at a time and scrolls with UP/DOWN
   - **q / CTRL+C**: leave the editor
   - The footer reminds you to run `eeprom save` to persist changes.
+  - Assignments immediately send `send_gauge_config` / `send_chart_config` so Teslaterm updates its scaling without reconnecting.
 - **`telemetry list`** / **`telemetry ls`**: List available telemetry channels and current assignments
 - **`telemetry gauge <n> [name]`**: Assign telemetry channel to gauge
 - **`telemetry chart <n> [name]`**: Assign telemetry channel to chart

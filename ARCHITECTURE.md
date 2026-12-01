@@ -395,10 +395,17 @@ Every new session starts with a TCP-style three-way handshake carried in
 
 | Command | Payload |
 |---|---|
-| `CMD_HELLO_SYN` (0x10) | version, client nonce (4 bytes) |
-| `CMD_HELLO_SYN_ACK` (0x11) | version, client nonce, server nonce |
+| `CMD_HELLO_SYN` (0x10) | version, client nonce (4 bytes), optional client clock (4 bytes) |
+| `CMD_HELLO_SYN_ACK` (0x11) | version, client nonce, server nonce, optional server clock (4 bytes) |
 | `CMD_HELLO_ACK` (0x12) | version, client nonce, server nonce |
 | `CMD_HELLO_REQUIRED` (0x13) | version |
+
+The clock fields are a backward-compatible trailing extension. The device applies
+the client clock after the ACK establishes the session; hosts may ignore the
+server clock. Clock synchronization is still refreshed periodically by
+`MIN_ID_WD`, since a handshake only provides an initial sample. The transport
+idle RESET remains necessary for sequence/window recovery and is independent of
+the session handshake.
 
 The device starts in `LISTEN`, moves to `SYN_RECEIVED` on SYN, and to
 `ESTABLISHED` only after validating the client ACK. SYN retries reuse the same

@@ -99,11 +99,17 @@ static uint32_t min_hs_rejected_count;
 static uint32_t min_hs_timeout_count;
 static uint32_t min_hs_required_count;
 static uint8_t min_hs_required_pending;
+static uint32_t min_hs_peer_time_ms;
+static uint8_t min_hs_peer_time_valid;
+
+void time_cb(uint32_t remote_time);
 
 #define MIN_HS_TIMEOUT_MS 2000U
 #define MIN_HS_REQUIRED_INTERVAL_MS 500U
 #define MIN_HS_SYN_LEN 5U
 #define MIN_HS_RESPONSE_LEN 9U
+#define MIN_HS_SYN_TIME_LEN 9U
+#define MIN_HS_SYN_ACK_TIME_LEN 13U
 #define MIN_HS_REQUIRED_WIRE_SIZE 16U
 
 static uint32_t min_hs_read_be32(const uint8_t *data, uint8_t offset) {
@@ -139,11 +145,13 @@ static bool min_hs_is_established(void) {
 }
 
 static void min_hs_send_syn_ack(void) {
-	uint8_t payload[10];
+	uint8_t payload[1U + MIN_HS_SYN_ACK_TIME_LEN];
 	payload[0] = CMD_HELLO_SYN_ACK;
 	payload[1] = MIN_HANDSHAKE_VERSION;
 	min_hs_write_be32(payload, 2, min_hs_peer_nonce);
 	min_hs_write_be32(payload, 6, min_hs_local_nonce);
+	/* Optional timestamp extension; older hosts simply ignore it. */
+	min_hs_write_be32(payload, 10, l_time);
 	min_queue_frame(&min_ctx, MIN_ID_COMMAND, payload, sizeof(payload));
 }
 
@@ -176,6 +184,7 @@ static void min_hs_reset(void) {
 	min_hs_peer_nonce = 0;
 	min_hs_local_nonce = 0;
 	min_hs_deadline_ms = 0;
+	min_hs_peer_time_valid = 0;
 }
 
 static void min_hs_init(void) {
@@ -188,6 +197,8 @@ static void min_hs_init(void) {
 	min_hs_timeout_count = 0;
 	min_hs_required_count = 0;
 	min_hs_required_pending = 0;
+	min_hs_peer_time_ms = 0;
+	min_hs_peer_time_valid = 0;
 }
 
 static void min_hs_poll(void) {
@@ -213,6 +224,10 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 			}
 			min_hs_syn_count++;
 			uint32_t peer_nonce = min_hs_read_be32(payload, 1);
+			min_hs_peer_time_valid = len >= MIN_HS_SYN_TIME_LEN;
+			if (min_hs_peer_time_valid) {
+				min_hs_peer_time_ms = min_hs_read_be32(payload, 5);
+			}
 			if ((min_hs_state == MIN_HS_ESTABLISHED || min_hs_state == MIN_HS_SYN_RECEIVED) &&
 				peer_nonce == min_hs_peer_nonce) {
 				min_hs_send_syn_ack();
@@ -245,6 +260,10 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 				min_hs_deadline_ms = 0;
 				min_hs_required_pending = 0;
 				min_hs_established_count++;
+				if (min_hs_peer_time_valid) {
+					min_hs_peer_time_valid = 0;
+					time_cb(min_hs_peer_time_ms);
+				}
 			} else {
 				min_hs_rejected_count++;
 				min_hs_reset();

@@ -579,6 +579,12 @@ def test_con_monitor(client: MinUdpClient) -> None:
     check(b"ESTABLISHED" in screen, f"handshake state missing from con app; got {screen[:240]!r}")
     check(b"Client nonce" in screen, "con app did not show handshake nonces")
 
+    client.drain(0.25)
+    client.send_app(MIN_ID_TERM, b"3")
+    time.sleep(0.45)
+    switched = b"".join(f.payload for f in client.recv(0.6) if f.app_id == MIN_ID_TERM)
+    check(b"\x1b[2J" in switched, "con app did not clear the screen when switching views")
+
     client.send_app(MIN_ID_TERM, b"q")
     time.sleep(0.8)
     help_text = client.cli(b"con -?\r", 1.2)

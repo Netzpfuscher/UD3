@@ -1451,6 +1451,15 @@ static void con_app_draw(TERMINAL_HANDLE *handle, con_app_state_t *state) {
 	}
 }
 
+static void con_set_view(TERMINAL_HANDLE *handle, con_app_state_t *state, uint8_t view) {
+	if(state->view == view) return;
+	state->view = view;
+	state->status[0] = 0;
+	/* Several views have shorter lines/rows than others. Clear the whole
+	 * screen so old content cannot survive around the new page. */
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+}
+
 static uint8_t INPUT_con_app(TERMINAL_HANDLE *handle, uint16_t c) {
 	if(handle->currProgram->inputStream == NULL) return TERM_CMD_EXIT_SUCCESS;
 	con_app_state_t *state = (con_app_state_t *)handle->currProgram->userData;
@@ -1462,13 +1471,13 @@ static uint8_t INPUT_con_app(TERMINAL_HANDLE *handle, uint16_t c) {
 	}
 
 	switch(c){
-		case '1': state->view = CON_VIEW_OVERVIEW; break;
-		case '2': state->view = CON_VIEW_SESSION; break;
-		case '3': state->view = CON_VIEW_TRANSPORT; break;
-		case '4': state->view = CON_VIEW_SOCKETS; break;
+		case '1': con_set_view(handle, state, CON_VIEW_OVERVIEW); break;
+		case '2': con_set_view(handle, state, CON_VIEW_SESSION); break;
+		case '3': con_set_view(handle, state, CON_VIEW_TRANSPORT); break;
+		case '4': con_set_view(handle, state, CON_VIEW_SOCKETS); break;
 		case 'v':
 		case '\t':
-			state->view = (state->view + 1) % 4;
+			con_set_view(handle, state, (state->view + 1) % 4);
 			break;
 		case 'r':
 			con_reset_stats();

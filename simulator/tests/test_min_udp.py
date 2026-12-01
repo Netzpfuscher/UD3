@@ -582,6 +582,7 @@ def test_con_monitor(client: MinUdpClient) -> None:
     check(b"MIN SESSION MONITOR" in screen, f"con app did not open; got {screen[:160]!r}")
     check(b"ESTABLISHED" in screen, f"handshake state missing from con app; got {screen[:240]!r}")
     check(b"Client nonce" in screen, "con app did not show handshake nonces")
+    check(b"\x1b[K" in screen, "con app does not erase leftover line tails")
 
     client.drain(0.25)
     client.send_app(MIN_ID_TERM, b"3")

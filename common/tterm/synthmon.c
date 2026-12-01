@@ -1328,13 +1328,16 @@ static void con_draw_header(TERMINAL_HANDLE *handle, con_app_state_t *state) {
 	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
 	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
 
+	ttprintf("%s", EL);
 	ttprintf("+-- MIN SESSION MONITOR ----------------------------------------------------+\r\n");
+	ttprintf("%s", EL);
 	ttprintf("| %s%sOverview%s  %s%sSession%s  %s%sTransport%s  %s%sSockets%s   %s[1-4]%s view  %s[r]%s reset  %s[q]%s quit\r\n",
 		state->view == CON_VIEW_OVERVIEW ? green : cyan, state->view == CON_VIEW_OVERVIEW ? ">" : " ", reset,
 		state->view == CON_VIEW_SESSION ? green : cyan, state->view == CON_VIEW_SESSION ? ">" : " ", reset,
 		state->view == CON_VIEW_TRANSPORT ? green : cyan, state->view == CON_VIEW_TRANSPORT ? ">" : " ", reset,
 		state->view == CON_VIEW_SOCKETS ? green : cyan, state->view == CON_VIEW_SOCKETS ? ">" : " ", reset,
 		yellow, reset, yellow, reset, yellow, reset);
+	ttprintf("%s", EL);
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 }
 
@@ -1346,23 +1349,33 @@ static void con_draw_overview(TERMINAL_HANDLE *handle, con_app_state_t *state, m
 	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
 	const char *state_color = hs->state == MIN_HANDSHAKE_STATE_ESTABLISHED ? green : yellow;
 
+	ttprintf("%s", EL);
 	ttprintf("| %sSESSION%s\r\n", cyan, reset);
+	ttprintf("%s", EL);
 	ttprintf("|   State       : %s%-14s%s  nonces %08X / %08X\r\n",
 		state_color, con_state_name(hs->state), reset, hs->peer_nonce, hs->local_nonce);
+	ttprintf("%s", EL);
 	ttprintf("|   Handshakes  : SYN %u  OK %u  rejected %u  timeout %u  required %u\r\n",
 		hs->syn_count, hs->established_count, hs->rejected_count, hs->timeout_count, hs->required_count);
+	ttprintf("%s", EL);
 	ttprintf("|   Sockets     : %u/%u connected\r\n", con_connected_sockets(), NUM_MIN_CON);
+	ttprintf("%s", EL);
 	ttprintf("| %sTRANSPORT%s\r\n", cyan, reset);
+	ttprintf("%s", EL);
 	ttprintf("|   Frames      : dropped %u  spurious ACK %u  resets %u  seq mismatch %u\r\n",
 		min_ctx.transport_fifo.dropped_frames, min_ctx.transport_fifo.spurious_acks,
 		min_ctx.transport_fifo.resets_received, min_ctx.transport_fifo.sequence_mismatch_drop);
+	ttprintf("%s", EL);
 	ttprintf("|   Link        : CRC %u  max frames %u  RX %u B  TX %u B\r\n",
 		min_ctx.transport_fifo.crc_fails, min_ctx.transport_fifo.n_frames_max,
 		uart_bytes_rx, uart_bytes_tx);
+	ttprintf("%s", EL);
 	ttprintf("|   Clock       : remote %u ms  diff %i ms  resync %u\r\n",
 		min_time.remote, min_time.diff, min_time.resync);
+	ttprintf("%s", EL);
 	ttprintf("| %s", state->status[0] ? state->status : "Use [r] to reset counters; [q] to leave");
 	ttprintf("%s\r\n", reset);
+	ttprintf("%s", EL);
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("\x1b[J");
 }
@@ -1374,19 +1387,32 @@ static void con_draw_session(TERMINAL_HANDLE *handle, con_app_state_t *state, mi
 	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
 	const char *state_color = hs->state == MIN_HANDSHAKE_STATE_ESTABLISHED ? green : yellow;
 
+	ttprintf("%s", EL);
 	ttprintf("| %sHANDSHAKE SESSION%s\r\n", cyan, reset);
+	ttprintf("%s", EL);
 	ttprintf("|   State           : %s%s%s\r\n", state_color, con_state_name(hs->state), reset);
+	ttprintf("%s", EL);
 	ttprintf("|   Client nonce    : 0x%08X\r\n", hs->peer_nonce);
+	ttprintf("%s", EL);
 	ttprintf("|   Device nonce    : 0x%08X\r\n", hs->local_nonce);
+	ttprintf("%s", EL);
 	ttprintf("|   Valid SYN       : %u\r\n", hs->syn_count);
+	ttprintf("%s", EL);
 	ttprintf("|   Established     : %u\r\n", hs->established_count);
+	ttprintf("%s", EL);
 	ttprintf("|   Rejected frames : %u\r\n", hs->rejected_count);
+	ttprintf("%s", EL);
 	ttprintf("|   Timeouts        : %u\r\n", hs->timeout_count);
+	ttprintf("%s", EL);
 	ttprintf("|   Required sent   : %u\r\n", hs->required_count);
+	ttprintf("%s", EL);
 	ttprintf("|   Protocol        : MIN handshake v1\r\n");
+	ttprintf("%s", EL);
 	ttprintf("|   State machine   : LISTEN -> SYN-RECEIVED -> ESTABLISHED\r\n");
+	ttprintf("%s", EL);
 	ttprintf("| %s", state->status[0] ? state->status : "Nonces change on every new session");
 	ttprintf("%s\r\n", reset);
+	ttprintf("%s", EL);
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("\x1b[J");
 }
@@ -1395,19 +1421,32 @@ static void con_draw_transport(TERMINAL_HANDLE *handle, con_app_state_t *state) 
 	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
 	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
 
+	ttprintf("%s", EL);
 	ttprintf("| %sTRANSPORT STATISTICS%s\r\n", cyan, reset);
+	ttprintf("%s", EL);
 	ttprintf("|   Dropped frames       : %u\r\n", min_ctx.transport_fifo.dropped_frames);
+	ttprintf("%s", EL);
 	ttprintf("|   Spurious ACKs        : %u\r\n", min_ctx.transport_fifo.spurious_acks);
+	ttprintf("%s", EL);
 	ttprintf("|   Resets received      : %u\r\n", min_ctx.transport_fifo.resets_received);
+	ttprintf("%s", EL);
 	ttprintf("|   Sequence mismatches  : %u\r\n", min_ctx.transport_fifo.sequence_mismatch_drop);
+	ttprintf("%s", EL);
 	ttprintf("|   Max frames in buffer : %u\r\n", min_ctx.transport_fifo.n_frames_max);
+	ttprintf("%s", EL);
 	ttprintf("|   CRC errors           : %u\r\n", min_ctx.transport_fifo.crc_fails);
+	ttprintf("%s", EL);
 	ttprintf("|   UART bytes RX/TX     : %u / %u\r\n", uart_bytes_rx, uart_bytes_tx);
+	ttprintf("%s", EL);
 	ttprintf("|   Remote clock         : %u ms\r\n", min_time.remote);
+	ttprintf("%s", EL);
 	ttprintf("|   Clock difference     : %i ms\r\n", min_time.diff);
+	ttprintf("%s", EL);
 	ttprintf("|   Clock resyncs        : %u\r\n", min_time.resync);
+	ttprintf("%s", EL);
 	ttprintf("| %s", state->status[0] ? state->status : "Counters are cumulative since boot");
 	ttprintf("%s\r\n", reset);
+	ttprintf("%s", EL);
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("\x1b[J");
 }
@@ -1418,19 +1457,25 @@ static void con_draw_sockets(TERMINAL_HANDLE *handle, con_app_state_t *state) {
 	const char *yellow = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW);
 	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
 
+	ttprintf("%s", EL);
 	ttprintf("| %sCLI SOCKETS%s\r\n", cyan, reset);
+	ttprintf("%s", EL);
 	ttprintf("|   #  State        Peer\r\n");
 	for(uint8_t i = 0; i < NUM_MIN_CON; i++){
 		uint8_t connected = socket_info[i].socket == SOCKET_CONNECTED;
+		ttprintf("%s", EL);
 		ttprintf("|   %u  %s%-11s%s  %s\r\n", i,
 			connected ? green : yellow, connected ? "CONNECTED" : "DISCONNECTED", reset,
 			connected ? socket_info[i].info : "");
 	}
 	min_handshake_status_t hs;
 	min_handshake_get_status(&hs);
+	ttprintf("%s", EL);
 	ttprintf("|   Handshake    : %s\r\n", con_state_name(hs.state));
+	ttprintf("%s", EL);
 	ttprintf("| %s", state->status[0] ? state->status : "Connect a host to open a CLI socket");
 	ttprintf("%s\r\n", reset);
+	ttprintf("%s", EL);
 	ttprintf("+--------------------------------------------------------------------------+\r\n");
 	ttprintf("\x1b[J");
 }

@@ -98,11 +98,13 @@ static uint32_t min_hs_established_count;
 static uint32_t min_hs_rejected_count;
 static uint32_t min_hs_timeout_count;
 static uint32_t min_hs_required_count;
+static uint8_t min_hs_required_pending;
 
 #define MIN_HS_TIMEOUT_MS 2000U
 #define MIN_HS_REQUIRED_INTERVAL_MS 500U
 #define MIN_HS_SYN_LEN 5U
 #define MIN_HS_RESPONSE_LEN 9U
+#define MIN_HS_REQUIRED_WIRE_SIZE 16U
 
 static uint32_t min_hs_read_be32(const uint8_t *data, uint8_t offset) {
 	return ((uint32_t)data[offset] << 24) |
@@ -146,10 +148,21 @@ static void min_hs_send_syn_ack(void) {
 }
 
 static void min_hs_send_required(void) {
-	if (min_hs_is_established()) return;
+	if (min_hs_is_established()) {
+		min_hs_required_pending = 0;
+		return;
+	}
+	if (min_tx_space(0) < MIN_HS_REQUIRED_WIRE_SIZE) {
+		min_hs_required_pending = 1;
+		return;
+	}
 	uint32_t now = min_time_ms();
 	if (min_hs_last_required_ms != 0 &&
-	    (uint32_t)(now - min_hs_last_required_ms) < MIN_HS_REQUIRED_INTERVAL_MS) return;
+	    (uint32_t)(now - min_hs_last_required_ms) < MIN_HS_REQUIRED_INTERVAL_MS) {
+		min_hs_required_pending = 1;
+		return;
+	}
+	min_hs_required_pending = 0;
 	min_hs_last_required_ms = now;
 	min_hs_required_count++;
 	uint8_t payload[2] = {CMD_HELLO_REQUIRED, MIN_HANDSHAKE_VERSION};
@@ -174,9 +187,13 @@ static void min_hs_init(void) {
 	min_hs_rejected_count = 0;
 	min_hs_timeout_count = 0;
 	min_hs_required_count = 0;
+	min_hs_required_pending = 0;
 }
 
 static void min_hs_poll(void) {
+	if (min_hs_required_pending) {
+		min_hs_send_required();
+	}
 	if (min_hs_state == MIN_HS_SYN_RECEIVED && min_hs_deadline_ms != 0) {
 		if ((int32_t)(min_time_ms() - min_hs_deadline_ms) >= 0) {
 			min_hs_timeout_count++;
@@ -226,6 +243,7 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 				min_hs_read_be32(payload, 5) == min_hs_local_nonce) {
 				min_hs_state = MIN_HS_ESTABLISHED;
 				min_hs_deadline_ms = 0;
+				min_hs_required_pending = 0;
 				min_hs_established_count++;
 			} else {
 				min_hs_rejected_count++;
@@ -782,7 +800,16 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
                         break;
                     }
                 }
-                if(!any_connected) min_vms_discard();
+                if(!any_connected){
+                    min_vms_discard();
+                    /* The last CLI socket represents the host session. Close the
+                     * MIN handshake with it so the next client must renegotiate. */
+                    if(min_hs_is_established()){
+                        min_hs_reset();
+                        min_hs_last_required_ms = 0;
+                        min_hs_send_required();
+                    }
+                }
             }
             return;
         }

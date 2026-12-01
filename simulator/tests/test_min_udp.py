@@ -419,12 +419,16 @@ class MinUdpClient:
     # -- application helpers ------------------------------------------------
 
     def connect_socket(self, index: int = 0, info: bytes = b"pytest") -> None:
+        # Closing the last CLI socket also closes the device-side MIN session.
+        if not self.handshaken and not self.handshake():
+            raise RuntimeError("MIN handshake failed before opening a CLI socket")
         self.send_app(MIN_ID_SOCKET, bytes((index, SOCKET_CONNECTED)) + info)
         self.drain(0.35)
 
     def disconnect_socket(self, index: int = 0) -> None:
         self.send_app(MIN_ID_SOCKET, bytes((index, SOCKET_DISCONNECTED)))
         self.drain(0.2)
+        self.handshaken = False
 
     def event_info(self, timeout: float = DEFAULT_TIMEOUT) -> Optional[MinFrame]:
         self.send_app(MIN_ID_EVENT, bytes((EVENT_GET_INFO,)))
@@ -723,6 +727,31 @@ def test_grid_limiter_cli(client: MinUdpClient) -> None:
     text = client.cli(b"grid reset\r", 1.0)
     check(b"reset" in text.lower(), f"grid reset missing; got {text[:160]!r}")
     client.cli(b"set grid_fuse 0\r", 1.2)
+
+
+@test("Last socket disconnect closes the MIN session")
+def test_session_closes_with_last_socket(client: MinUdpClient) -> None:
+    client.connect_socket()
+    client.disconnect_socket()
+
+    # The device must no longer be ESTABLISHED: an application frame gets a
+    # HELLO_REQUIRED response instead of being dispatched.
+    client.send_app(MIN_ID_EVENT, bytes((EVENT_GET_INFO,)))
+    required = client.wait_for(
+        lambda f: f.app_id == MIN_ID_COMMAND
+        and len(f.payload) >= 1
+        and f.payload[0] == CMD_HELLO_REQUIRED,
+        1.0,
+    )
+    check(required is not None, "device kept the session established after last socket closed")
+    check(not any(f.app_id == MIN_ID_EVENT for f in client.received[-8:]),
+          "application frame was dispatched after the session closed")
+
+    # A fresh handshake must restore normal traffic.
+    client.connect_socket()
+    text = client.cli(b"help\r", 2.0)
+    check(b"TTerm" in text or b"Commands available" in text,
+          "CLI did not recover after session re-handshake")
 
 
 @test("Socket disconnect, reconnect, and CLI recovery")

@@ -395,10 +395,8 @@ static void handle_ack(struct min_context *self, uint32_t seq, uint8_t *payload,
 
 	self->remote_rx_space = read_be32(&payload[4]);
 
-	if (payload_len >= 12) {
-		time_cb(read_be32(&payload[8]));
-	}
-
+	/* Optional timestamp bytes 8..11 are part of the transport ACK. Apply them
+	 * only after the ACK passes the spurious-ACK check below. */
 	if (num_acked > num_in_window) {
 		min_debug_print("Received spurious ACK seq=%d\r\n", seq);
 		self->transport_fifo.spurious_acks++;
@@ -406,6 +404,9 @@ static void handle_ack(struct min_context *self, uint32_t seq, uint8_t *payload,
 	}
 
 	self->transport_fifo.sn_min = seq;
+	if (payload_len >= 12) {
+		time_cb(read_be32(&payload[8]));
+	}
 	min_debug_print("Received ACK seq=%d, num_acked=%d, num_nacked=%d\r\n", seq, num_acked, num_nacked);
 
 	for (uint8_t i = 0; i < num_acked; i++) {

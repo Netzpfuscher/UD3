@@ -411,9 +411,7 @@ class MinUdpClient:
         if frame is None:
             return False
         server_nonce = struct.unpack(">I", frame.payload[6:10])[0]
-        client_time = int(time.monotonic() * 1000) & 0xFFFFFFFF
-        ack = (bytes((CMD_HELLO_ACK, MIN_HANDSHAKE_VERSION)) +
-               struct.pack(">III", nonce, server_nonce, client_time))
+        ack = bytes((CMD_HELLO_ACK, MIN_HANDSHAKE_VERSION)) + struct.pack(">II", nonce, server_nonce)
         self.send_app(MIN_ID_COMMAND, ack)
         self.handshaken = True
         return True

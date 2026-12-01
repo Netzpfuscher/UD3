@@ -54,7 +54,7 @@ UD3 is a comprehensive controller for **DRSSTC** (Dual Resonant Solid State Tesl
 
 ### 💻 Software & Communication
 - **FreeRTOS-based** for easy extensibility
-- **Multi-user command-line** over MIN protocol
+- **Multi-user command-line** over MIN protocol, with a TCP-style session handshake
 - **Serial interface** with VT100 terminal support
 - Compatible with **Teslaterm** control software
 - Interactive telemetry editor for assigning gauges/charts and viewing live values
@@ -114,7 +114,7 @@ python3 simulator/tests/test_min_udp.py --start-sim
 python3 simulator/tests/test_min_udp.py --start-sim --shell
 ```
 
-The test tool implements the MIN framing and transport layer itself (CRC32, byte stuffing, ACKs, sequence numbers), so it also serves as a reference host implementation.
+The test tool implements the MIN framing and transport layer itself (CRC32, byte stuffing, ACKs, sequence numbers, three-way session handshake), so it also serves as a reference host implementation.
 
 ## Repository Structure
 

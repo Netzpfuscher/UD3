@@ -389,6 +389,29 @@ transport layer:
 - ACK/RESET frames, sliding-window retransmission, CRC and sequence counters.
 - Per-context receive buffer and transport FIFO.
 
+Every new session starts with a TCP-style three-way handshake carried in
+`MIN_ID_COMMAND` control frames. Handshake version 1 uses the following payloads
+(all integers big-endian):
+
+| Command | Payload |
+|---|---|
+| `CMD_HELLO_SYN` (0x10) | version, client nonce (4 bytes) |
+| `CMD_HELLO_SYN_ACK` (0x11) | version, client nonce, server nonce |
+| `CMD_HELLO_ACK` (0x12) | version, client nonce, server nonce |
+| `CMD_HELLO_REQUIRED` (0x13) | version |
+
+The device starts in `LISTEN`, moves to `SYN_RECEIVED` on SYN, and to
+`ESTABLISHED` only after validating the client ACK. SYN retries reuse the same
+nonce and trigger another SYN-ACK. An incomplete handshake expires after
+2 seconds. Application frames other than handshake commands are dropped until
+the session is established; the device sends `CMD_HELLO_REQUIRED` so a host that
+lost its session can reset its transport and restart the handshake.
+
+The handshake is a session agreement and liveness check, **not authentication**.
+Any peer on the link can establish a session; payload validation and range
+checks remain mandatory. Hosts implementing their own MIN stack must perform the
+handshake before sending application traffic.
+
 `tsk_min.c` maps MIN IDs to application handlers:
 
 | ID | Purpose |
@@ -556,10 +579,10 @@ Autotune resonance defaults to `630` (63.0 kHz) with a width of `25`
 ### 11.4 Tests and shell
 
 `simulator/tests/test_min_udp.py` is a complete MIN host implementation:
-framing, stuffing, CRC32, transport sequence numbers, ACKs and RESET handling.
-It runs integration tests for CLI, malformed frames, transport, VMS uploads,
-idle reset and the grid limiter. `--shell` opens an interactive CLI-over-MIN
-session.
+framing, stuffing, CRC32, transport sequence numbers, ACKs, RESET handling and
+the three-way session handshake. It runs integration tests for CLI, malformed
+frames, transport, VMS uploads, idle reset and the grid limiter. `--shell` opens
+an interactive CLI-over-MIN session.
 
 ```bash
 python3 simulator/tests/test_min_udp.py --start-sim

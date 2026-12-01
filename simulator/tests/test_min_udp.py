@@ -67,6 +67,11 @@ MIN_ID_VMS = 43
 
 EVENT_GET_INFO = 1
 CMD_LINK = 3
+CMD_HELLO_SYN = 0x10
+CMD_HELLO_SYN_ACK = 0x11
+CMD_HELLO_ACK = 0x12
+CMD_HELLO_REQUIRED = 0x13
+MIN_HANDSHAKE_VERSION = 1
 SOCKET_DISCONNECTED = 0
 SOCKET_CONNECTED = 1
 
@@ -283,6 +288,7 @@ class MinUdpClient:
         self.rx_expected = 0
         self.received: list[MinFrame] = []
         self.resets = 0
+        self.handshaken = False
 
     def close(self) -> None:
         try:
@@ -380,6 +386,35 @@ class MinUdpClient:
 
     def drain(self, timeout: float = 0.2) -> None:
         self.recv(timeout)
+
+    # -- session handshake --------------------------------------------------
+
+    def handshake(self, timeout: float = 1.5) -> bool:
+        """Perform the MIN three-way session handshake.
+
+        SYN:      [version][client_nonce:4]
+        SYN-ACK:  [version][client_nonce:4][server_nonce:4]
+        ACK:      [version][client_nonce:4][server_nonce:4]
+        """
+        if self.handshaken:
+            return True
+        nonce = int.from_bytes(os.urandom(4), "big") or 1
+        syn = bytes((CMD_HELLO_SYN, MIN_HANDSHAKE_VERSION)) + struct.pack(">I", nonce)
+        self.send_app(MIN_ID_COMMAND, syn)
+        frame = self.wait_for(
+            lambda f: f.app_id == MIN_ID_COMMAND
+            and len(f.payload) >= 10
+            and f.payload[0] == CMD_HELLO_SYN_ACK
+            and struct.unpack(">I", f.payload[2:6])[0] == nonce,
+            timeout,
+        )
+        if frame is None:
+            return False
+        server_nonce = struct.unpack(">I", frame.payload[6:10])[0]
+        ack = bytes((CMD_HELLO_ACK, MIN_HANDSHAKE_VERSION)) + struct.pack(">II", nonce, server_nonce)
+        self.send_app(MIN_ID_COMMAND, ack)
+        self.handshaken = True
+        return True
 
     # -- application helpers ------------------------------------------------
 
@@ -853,9 +888,12 @@ def port_is_free(host: str, port: int) -> bool:
 
 
 def wait_ready(client: MinUdpClient, timeout: float = 8.0) -> bool:
-    """Wait until the simulator answers EVENT_GET_INFO."""
+    """Handshake, then wait until the simulator answers EVENT_GET_INFO."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        remaining = max(0.05, deadline - time.monotonic())
+        if not client.handshake(min(1.5, remaining)):
+            continue
         client.send_app(MIN_ID_EVENT, bytes((EVENT_GET_INFO,)))
         frame = client.wait_for(
             lambda f: f.app_id == MIN_ID_EVENT,

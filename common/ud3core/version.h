@@ -73,7 +73,8 @@ static const char *version[] = {
 	"timebase=1000",                                 /**< 1ms (1000µs) timer resolution */
 	"time_count=up",                                 /**< Timer counts upward from 0 */
 	"notelemetry_supported=1",                       /**< Supports disabling telemetry (TT_NO_TELEMETRY) */
-	"min_sid_support=1"                              /**< SID (Commodore 64) audio playback over MIN protrocol supported */
+	"min_sid_support=1",                             /**< SID (Commodore 64) audio playback over MIN protrocol supported */
+	"min_handshake=1"                                /**< Versioned three-way MIN session handshake */
 };
 
 #endif

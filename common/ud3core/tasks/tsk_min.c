@@ -80,6 +80,150 @@ SemaphoreHandle_t min_Semaphore;
 struct min_context min_ctx;
 struct _time min_time;
 
+/* ── MIN three-way session handshake ───────────────────────────────────── */
+typedef enum {
+	MIN_HS_LISTEN = 0,
+	MIN_HS_SYN_RECEIVED,
+	MIN_HS_ESTABLISHED,
+} min_handshake_state_t;
+
+static min_handshake_state_t min_hs_state = MIN_HS_LISTEN;
+static uint32_t min_hs_peer_nonce;
+static uint32_t min_hs_local_nonce;
+static uint32_t min_hs_deadline_ms;
+static uint32_t min_hs_last_required_ms;
+static uint16_t min_hs_nonce_counter;
+
+#define MIN_HS_TIMEOUT_MS 2000U
+#define MIN_HS_REQUIRED_INTERVAL_MS 500U
+#define MIN_HS_SYN_LEN 5U
+#define MIN_HS_RESPONSE_LEN 9U
+
+static uint32_t min_hs_read_be32(const uint8_t *data, uint8_t offset) {
+	return ((uint32_t)data[offset] << 24) |
+		   ((uint32_t)data[offset + 1] << 16) |
+		   ((uint32_t)data[offset + 2] << 8) |
+		   (uint32_t)data[offset + 3];
+}
+
+static void min_hs_write_be32(uint8_t *data, uint8_t offset, uint32_t value) {
+	data[offset] = (uint8_t)(value >> 24);
+	data[offset + 1] = (uint8_t)(value >> 16);
+	data[offset + 2] = (uint8_t)(value >> 8);
+	data[offset + 3] = (uint8_t)value;
+}
+
+static uint32_t min_hs_generate_nonce(void) {
+	min_hs_nonce_counter++;
+	uint32_t value = (min_time_ms() * 2654435761U) ^
+					 ((uint32_t)(uintptr_t)&min_hs_nonce_counter) ^
+					 ((uint32_t)min_hs_nonce_counter * 2246822519U) ^
+					 0xA5A5A5A5U;
+	return value ? value : 1U;
+}
+
+static bool min_hs_is_control(uint8_t command) {
+	return command == CMD_HELLO_SYN || command == CMD_HELLO_SYN_ACK ||
+		   command == CMD_HELLO_ACK || command == CMD_HELLO_REQUIRED;
+}
+
+static bool min_hs_is_established(void) {
+	return min_hs_state == MIN_HS_ESTABLISHED;
+}
+
+static void min_hs_send_syn_ack(void) {
+	uint8_t payload[10];
+	payload[0] = CMD_HELLO_SYN_ACK;
+	payload[1] = MIN_HANDSHAKE_VERSION;
+	min_hs_write_be32(payload, 2, min_hs_peer_nonce);
+	min_hs_write_be32(payload, 6, min_hs_local_nonce);
+	min_queue_frame(&min_ctx, MIN_ID_COMMAND, payload, sizeof(payload));
+}
+
+static void min_hs_send_required(void) {
+	if (min_hs_is_established()) return;
+	uint32_t now = min_time_ms();
+	if (min_hs_last_required_ms != 0 &&
+	    (uint32_t)(now - min_hs_last_required_ms) < MIN_HS_REQUIRED_INTERVAL_MS) return;
+	min_hs_last_required_ms = now;
+	uint8_t payload[2] = {CMD_HELLO_REQUIRED, MIN_HANDSHAKE_VERSION};
+	/* Do not consume a transport sequence here: a client that missed the
+	 * session must be able to reset its local transport and send SYN at seq 0. */
+	min_send_frame(&min_ctx, MIN_ID_COMMAND, payload, sizeof(payload));
+}
+
+static void min_hs_reset(void) {
+	min_hs_state = MIN_HS_LISTEN;
+	min_hs_peer_nonce = 0;
+	min_hs_local_nonce = 0;
+	min_hs_deadline_ms = 0;
+}
+
+static void min_hs_init(void) {
+	min_hs_reset();
+	min_hs_last_required_ms = 0;
+	min_hs_nonce_counter = 0;
+}
+
+static void min_hs_poll(void) {
+	if (min_hs_state == MIN_HS_SYN_RECEIVED && min_hs_deadline_ms != 0) {
+		if ((int32_t)(min_time_ms() - min_hs_deadline_ms) >= 0) {
+			min_hs_reset();
+		}
+	}
+}
+
+/* Returns true if the command was consumed by the handshake. */
+static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len) {
+	switch (command) {
+		case CMD_HELLO_SYN: {
+			if (len < MIN_HS_SYN_LEN || payload[0] != MIN_HANDSHAKE_VERSION) {
+				min_hs_send_required();
+				return true;
+			}
+			uint32_t peer_nonce = min_hs_read_be32(payload, 1);
+			if ((min_hs_state == MIN_HS_ESTABLISHED || min_hs_state == MIN_HS_SYN_RECEIVED) &&
+				peer_nonce == min_hs_peer_nonce) {
+				min_hs_send_syn_ack();
+				return true;
+			}
+			min_hs_peer_nonce = peer_nonce;
+			min_hs_local_nonce = min_hs_generate_nonce();
+			min_hs_state = MIN_HS_SYN_RECEIVED;
+			min_hs_deadline_ms = min_time_ms() + MIN_HS_TIMEOUT_MS;
+			if (min_hs_deadline_ms == 0) min_hs_deadline_ms = 1;
+			min_hs_send_syn_ack();
+			return true;
+		}
+		case CMD_HELLO_ACK:
+			/* Retransmitted ACKs are normal after the device's transport ACK
+			 * was lost; never tear down an established session for a duplicate. */
+			if (min_hs_state == MIN_HS_ESTABLISHED) {
+				return true;
+			}
+			if (len < MIN_HS_RESPONSE_LEN || payload[0] != MIN_HANDSHAKE_VERSION) {
+				min_hs_reset();
+				min_hs_send_required();
+				return true;
+			}
+			if (min_hs_state == MIN_HS_SYN_RECEIVED &&
+				min_hs_read_be32(payload, 1) == min_hs_peer_nonce &&
+				min_hs_read_be32(payload, 5) == min_hs_local_nonce) {
+				min_hs_state = MIN_HS_ESTABLISHED;
+				min_hs_deadline_ms = 0;
+			} else {
+				min_hs_reset();
+				min_hs_send_required();
+			}
+			return true;
+		case CMD_HELLO_SYN_ACK:
+		case CMD_HELLO_REQUIRED:
+			return true;
+		default:
+			return false;
+	}
+}
+
 uint32_t uart_bytes_rx=0;
 uint32_t uart_bytes_tx=0;
 
@@ -296,6 +440,9 @@ uint8_t transmit_features=0;
  * @param len_payload Length of payload in bytes
  */
 void min_command(uint8_t command, uint8_t *min_payload, uint8_t len_payload){
+	if (min_hs_handle_command(command, min_payload, len_payload)) {
+		return;
+	}
     switch(command){
         case CMD_LINK:
             if(len_payload < 1) break;
@@ -541,6 +688,13 @@ void min_vms(uint8_t *min_payload, uint8_t len_payload){
  */
 void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_payload, uint8_t port)
 {
+	if (!min_hs_is_established()) {
+		if (!(min_id == MIN_ID_COMMAND && len_payload >= 1 && min_hs_is_control(min_payload[0]))) {
+			min_hs_send_required();
+			return;
+		}
+	}
+
     if(min_id==debug_id && debug_port!=NULL){
         xSemaphoreTake(((port_str*)debug_port)->term_block, 100);
         (*debug_port->print)(debug_port->port, NULL, min_payload, len_payload);
@@ -644,7 +798,8 @@ void poll_UART(){
             bytes--;
         }
     }
-    min_poll(&min_ctx, NULL, 0);
+	min_poll(&min_ctx, NULL, 0);
+	min_hs_poll();
     
 }
 
@@ -754,6 +909,7 @@ void tsk_min_TaskProc(void *pvParameters) {
     if (!min_init_context(&min_ctx, 0)) {
         alarm_push(ALM_PRIO_CRITICAL, "MIN CRC LUT corrupt", 0);
     }
+	min_hs_init();
     
     for(uint8_t i=0;i<NUM_MIN_CON;i++){
         socket_info[i].socket=SOCKET_DISCONNECTED;   

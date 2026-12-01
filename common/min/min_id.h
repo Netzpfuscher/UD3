@@ -51,9 +51,21 @@
  * Command codes for MIN_ID_COMMAND frames
  * @{
  */
-#define CMD_HELLO_WORLD 0x01   //!< Hello handshake
+#define CMD_HELLO_WORLD 0x01   //!< Legacy hello text
 #define CMD_FEATURE_FRAME 0x02 //!< Feature negotiation
 #define CMD_LINK 0x03          //!< Link control
+
+/* Three-way MIN session handshake (TCP-like).
+ * SYN:      [version][client_nonce:4]
+ * SYN-ACK:  [version][client_nonce:4][server_nonce:4]
+ * ACK:      [version][client_nonce:4][server_nonce:4]
+ * REQUIRED: [version]
+ */
+#define CMD_HELLO_SYN 0x10       //!< Client connection request
+#define CMD_HELLO_SYN_ACK 0x11   //!< Device connection response
+#define CMD_HELLO_ACK 0x12       //!< Client handshake confirmation
+#define CMD_HELLO_REQUIRED 0x13  //!< Device asks the client to handshake
+#define MIN_HANDSHAKE_VERSION 1
 /** @} */
 
 /** @name Event Types

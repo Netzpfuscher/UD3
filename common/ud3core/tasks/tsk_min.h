@@ -75,6 +75,37 @@ struct _time {
 
 extern struct min_context min_ctx;  //!< MIN protocol context
 
+/** @name MIN handshake states @{ */
+#define MIN_HANDSHAKE_STATE_LISTEN 0
+#define MIN_HANDSHAKE_STATE_SYN_RECEIVED 1
+#define MIN_HANDSHAKE_STATE_ESTABLISHED 2
+/** @} */
+
+/**
+ * @brief Live MIN session-handshake status
+ */
+typedef struct {
+	uint8_t state;                //!< One of MIN_HANDSHAKE_STATE_*
+	uint32_t peer_nonce;          //!< Current client nonce
+	uint32_t local_nonce;         //!< Current device nonce
+	uint32_t syn_count;           //!< Valid SYN frames received
+	uint32_t established_count;   //!< Sessions completed
+	uint32_t rejected_count;      //!< Invalid handshake frames
+	uint32_t timeout_count;       //!< Handshakes that timed out
+	uint32_t required_count;      //!< HELLO_REQUIRED frames sent
+} min_handshake_status_t;
+
+/**
+ * @brief Copy the current MIN handshake status
+ * @param status Destination structure
+ */
+void min_handshake_get_status(min_handshake_status_t *status);
+
+/**
+ * @brief Reset handshake statistics without changing the active session
+ */
+void min_handshake_reset_stats(void);
+
 /**
  * @brief Queue a MIN protocol frame for transmission
  *

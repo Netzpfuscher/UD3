@@ -140,14 +140,16 @@ Alarm/event queue management.
 
 ### Network & Communication
 
-#### `con <info|numcon|min>`
+#### `con [app|overview|session|transport|sockets|info|numcon]`
 Display connection information and MIN protocol statistics.
-- **`con info`**: Show connected clients with IP addresses
+- **`con`**: Open the interactive MIN session monitor (Overview by default)
+- **`con session`**: Handshake state, client/device nonces, SYN/established/rejected/timeout counters
+- **`con transport`**: Dropped frames, spurious ACKs, resets, sequence mismatches, CRC errors, UART traffic and clock synchronization
+- **`con sockets`**: CLI socket table with connected client details
+- **`con info`**: Print connected clients with IP addresses
 - **`con numcon`**: Show count of active CLI sessions
-- **`con min`**: Interactive MIN protocol monitor (CTRL+C to exit, 'r' to reset stats)
-  - Dropped frames, spurious ACKs, resets, sequence mismatches, CRC errors
-  - Time synchronization stats
-- **Source**: `common/ud3core/cli_common.c:724`
+- In the app, `[1-4]` switches views, `[r]` resets counters, and `[q]`/CTRL+C exits.
+- **Source**: `common/tterm/synthmon.c`
 
 #### `tterm <start|stop|mqtt|notelemetry> [alarm]`
 Control Teslaterm/MQTT mode.

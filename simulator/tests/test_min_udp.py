@@ -571,6 +571,20 @@ def test_cli_help(client: MinUdpClient) -> None:
     check(b"ud_name" in text, f"get ud_name output missing; got {text[:120]!r}")
 
 
+@test("Interactive con MIN monitor")
+def test_con_monitor(client: MinUdpClient) -> None:
+    client.connect_socket()
+    screen = client.cli(b"con session\r", 1.5)
+    check(b"MIN SESSION MONITOR" in screen, f"con app did not open; got {screen[:160]!r}")
+    check(b"ESTABLISHED" in screen, f"handshake state missing from con app; got {screen[:240]!r}")
+    check(b"Client nonce" in screen, "con app did not show handshake nonces")
+
+    client.send_app(MIN_ID_TERM, b"q")
+    time.sleep(0.8)
+    help_text = client.cli(b"con -?\r", 1.2)
+    check(b"con session" in help_text, f"con help missing views; got {help_text[:160]!r}")
+
+
 @test("Short and malformed application frames do not kill MIN")
 def test_malformed_frames(client: MinUdpClient) -> None:
     client.connect_socket()

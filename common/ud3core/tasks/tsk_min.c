@@ -93,6 +93,11 @@ static uint32_t min_hs_local_nonce;
 static uint32_t min_hs_deadline_ms;
 static uint32_t min_hs_last_required_ms;
 static uint16_t min_hs_nonce_counter;
+static uint32_t min_hs_syn_count;
+static uint32_t min_hs_established_count;
+static uint32_t min_hs_rejected_count;
+static uint32_t min_hs_timeout_count;
+static uint32_t min_hs_required_count;
 
 #define MIN_HS_TIMEOUT_MS 2000U
 #define MIN_HS_REQUIRED_INTERVAL_MS 500U
@@ -146,6 +151,7 @@ static void min_hs_send_required(void) {
 	if (min_hs_last_required_ms != 0 &&
 	    (uint32_t)(now - min_hs_last_required_ms) < MIN_HS_REQUIRED_INTERVAL_MS) return;
 	min_hs_last_required_ms = now;
+	min_hs_required_count++;
 	uint8_t payload[2] = {CMD_HELLO_REQUIRED, MIN_HANDSHAKE_VERSION};
 	/* Do not consume a transport sequence here: a client that missed the
 	 * session must be able to reset its local transport and send SYN at seq 0. */
@@ -163,11 +169,17 @@ static void min_hs_init(void) {
 	min_hs_reset();
 	min_hs_last_required_ms = 0;
 	min_hs_nonce_counter = 0;
+	min_hs_syn_count = 0;
+	min_hs_established_count = 0;
+	min_hs_rejected_count = 0;
+	min_hs_timeout_count = 0;
+	min_hs_required_count = 0;
 }
 
 static void min_hs_poll(void) {
 	if (min_hs_state == MIN_HS_SYN_RECEIVED && min_hs_deadline_ms != 0) {
 		if ((int32_t)(min_time_ms() - min_hs_deadline_ms) >= 0) {
+			min_hs_timeout_count++;
 			min_hs_reset();
 		}
 	}
@@ -178,9 +190,11 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 	switch (command) {
 		case CMD_HELLO_SYN: {
 			if (len < MIN_HS_SYN_LEN || payload[0] != MIN_HANDSHAKE_VERSION) {
+				min_hs_rejected_count++;
 				min_hs_send_required();
 				return true;
 			}
+			min_hs_syn_count++;
 			uint32_t peer_nonce = min_hs_read_be32(payload, 1);
 			if ((min_hs_state == MIN_HS_ESTABLISHED || min_hs_state == MIN_HS_SYN_RECEIVED) &&
 				peer_nonce == min_hs_peer_nonce) {
@@ -202,6 +216,7 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 				return true;
 			}
 			if (len < MIN_HS_RESPONSE_LEN || payload[0] != MIN_HANDSHAKE_VERSION) {
+				min_hs_rejected_count++;
 				min_hs_reset();
 				min_hs_send_required();
 				return true;
@@ -211,7 +226,9 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 				min_hs_read_be32(payload, 5) == min_hs_local_nonce) {
 				min_hs_state = MIN_HS_ESTABLISHED;
 				min_hs_deadline_ms = 0;
+				min_hs_established_count++;
 			} else {
+				min_hs_rejected_count++;
 				min_hs_reset();
 				min_hs_send_required();
 			}
@@ -222,6 +239,25 @@ static bool min_hs_handle_command(uint8_t command, uint8_t *payload, uint8_t len
 		default:
 			return false;
 	}
+}
+
+void min_handshake_get_status(min_handshake_status_t *status) {
+	status->state = (uint8_t)min_hs_state;
+	status->peer_nonce = min_hs_peer_nonce;
+	status->local_nonce = min_hs_local_nonce;
+	status->syn_count = min_hs_syn_count;
+	status->established_count = min_hs_established_count;
+	status->rejected_count = min_hs_rejected_count;
+	status->timeout_count = min_hs_timeout_count;
+	status->required_count = min_hs_required_count;
+}
+
+void min_handshake_reset_stats(void) {
+	min_hs_syn_count = 0;
+	min_hs_established_count = 0;
+	min_hs_rejected_count = 0;
+	min_hs_timeout_count = 0;
+	min_hs_required_count = 0;
 }
 
 uint32_t uart_bytes_rx=0;

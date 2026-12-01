@@ -84,9 +84,13 @@ static const char * AC_on_off[] = {
 };
 
 static const char * AC_con[] = {
+    "app",
     "info",
     "min",
-    "numcon"
+    "numcon",
+    "session",
+    "sockets",
+    "transport"
 };
 
 static const char * AC_ramp[] = {
@@ -165,6 +169,7 @@ static const char * min_names[] = {
 /* `#START USER_INCLUDE SECTION` */
 
 #include "cli_common.h"
+#include "synthmon.h"
 
 #include "tsk_priority.h"
 #include "tsk_usb.h"
@@ -267,7 +272,7 @@ void tsk_cli_Start(void) {
         TERM_addCommand(CMD_signals, "signals","For debugging",0,&TERM_cmdListHead);
            
         TERM_addCommandConstAC(CMD_tr, "tr", "Transient [start/stop]", AC_start_stop,&TERM_cmdListHead);
-        TERM_addCommandConstAC(CMD_con, "con","Prints the connections",AC_con,&TERM_cmdListHead);
+        TERM_addCommandConstAC(CMD_con_app, "con","Interactive MIN session monitor",AC_con,&TERM_cmdListHead);
         TERM_addCommandConstAC(CMD_alarms, "alarms","Alarms [get/roll/reset]",AC_alarms,&TERM_cmdListHead);
         TERM_addCommand(CMD_bootloader, "bootloader","Enters the bootloader",0,&TERM_cmdListHead);
         TERM_addCommandConstAC(CMD_bus, "bus","bus [on/off]",AC_on_off,&TERM_cmdListHead);

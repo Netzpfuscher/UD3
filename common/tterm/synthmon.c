@@ -34,6 +34,8 @@
 #include "NoteMapper.h"
 #include "DutyCompressor.h"
 #include "tasks/tsk_sid.h"
+#include "tasks/tsk_min.h"
+#include "min_id.h"
 #include "tasks/tsk_overlay.h"
 #include "helper/teslaterm.h"
 #include "nvm.h"
@@ -51,6 +53,10 @@ void TASK_synthmon(void *pvParameters);
 uint8_t INPUT_synthmon(TERMINAL_HANDLE *handle, uint16_t c);
 
 uint8_t CMD_nvmmon_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **args);
+
+void con_info(TERMINAL_HANDLE *handle);
+void con_numcon(TERMINAL_HANDLE *handle);
+uint8_t CMD_con_app(TERMINAL_HANDLE *handle, uint8_t argCount, char **args);
 void TASK_nvmmon(void *pvParameters);
 uint8_t INPUT_nvmmon(TERMINAL_HANDLE *handle, uint16_t c);
 
@@ -1271,4 +1277,295 @@ uint8_t CMD_telemetry_main(TERMINAL_HANDLE *handle, uint8_t argCount, char **arg
 	}
 	TERM_attachProgramm(handle, prog);
 	return TERM_CMD_EXIT_PROC_STARTED;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────── */
+/* Interactive MIN session monitor                                            */
+/* ─────────────────────────────────────────────────────────────────────────── */
+
+#define CON_APP_STACK 350
+#define CON_VIEW_OVERVIEW 0
+#define CON_VIEW_SESSION 1
+#define CON_VIEW_TRANSPORT 2
+#define CON_VIEW_SOCKETS 3
+
+typedef struct {
+	uint8_t view;
+	char status[48];
+} con_app_state_t;
+
+static const char *con_state_name(uint8_t state) {
+	switch(state){
+		case MIN_HANDSHAKE_STATE_LISTEN: return "LISTEN";
+		case MIN_HANDSHAKE_STATE_SYN_RECEIVED: return "SYN-RECEIVED";
+		case MIN_HANDSHAKE_STATE_ESTABLISHED: return "ESTABLISHED";
+		default: return "UNKNOWN";
+	}
+}
+
+static uint8_t con_connected_sockets(void) {
+	uint8_t count = 0;
+	for(uint8_t i = 0; i < NUM_MIN_CON; i++){
+		if(socket_info[i].socket == SOCKET_CONNECTED) count++;
+	}
+	return count;
+}
+
+static void con_reset_stats(void) {
+	min_ctx.transport_fifo.dropped_frames = 0;
+	min_ctx.transport_fifo.spurious_acks = 0;
+	min_ctx.transport_fifo.resets_received = 0;
+	min_ctx.transport_fifo.sequence_mismatch_drop = 0;
+	min_ctx.transport_fifo.n_frames_max = 0;
+	min_ctx.transport_fifo.crc_fails = 0;
+	min_time.resync = 0;
+	min_handshake_reset_stats();
+}
+
+static void con_draw_header(TERMINAL_HANDLE *handle, con_app_state_t *state) {
+	const char *green = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN);
+	const char *yellow = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW);
+	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
+	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
+
+	ttprintf("+-- MIN SESSION MONITOR ----------------------------------------------------+\r\n");
+	ttprintf("| %s%sOverview%s  %s%sSession%s  %s%sTransport%s  %s%sSockets%s   %s[1-4]%s view  %s[r]%s reset  %s[q]%s quit\r\n",
+		state->view == CON_VIEW_OVERVIEW ? green : cyan, state->view == CON_VIEW_OVERVIEW ? ">" : " ", reset,
+		state->view == CON_VIEW_SESSION ? green : cyan, state->view == CON_VIEW_SESSION ? ">" : " ", reset,
+		state->view == CON_VIEW_TRANSPORT ? green : cyan, state->view == CON_VIEW_TRANSPORT ? ">" : " ", reset,
+		state->view == CON_VIEW_SOCKETS ? green : cyan, state->view == CON_VIEW_SOCKETS ? ">" : " ", reset,
+		yellow, reset, yellow, reset, yellow, reset);
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+}
+
+static void con_draw_overview(TERMINAL_HANDLE *handle, con_app_state_t *state, min_handshake_status_t *hs) {
+	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
+	const char *green = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN);
+	const char *yellow = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW);
+	const char *red = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_RED);
+	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
+	const char *state_color = hs->state == MIN_HANDSHAKE_STATE_ESTABLISHED ? green : yellow;
+
+	ttprintf("| %sSESSION%s\r\n", cyan, reset);
+	ttprintf("|   State       : %s%-14s%s  nonces %08lX / %08lX\r\n",
+		state_color, con_state_name(hs->state), reset, hs->peer_nonce, hs->local_nonce);
+	ttprintf("|   Handshakes  : SYN %lu  OK %lu  rejected %lu  timeout %lu  required %lu\r\n",
+		hs->syn_count, hs->established_count, hs->rejected_count, hs->timeout_count, hs->required_count);
+	ttprintf("|   Sockets     : %u/%u connected\r\n", con_connected_sockets(), NUM_MIN_CON);
+	ttprintf("| %sTRANSPORT%s\r\n", cyan, reset);
+	ttprintf("|   Frames      : dropped %lu  spurious ACK %lu  resets %lu  seq mismatch %lu\r\n",
+		min_ctx.transport_fifo.dropped_frames, min_ctx.transport_fifo.spurious_acks,
+		min_ctx.transport_fifo.resets_received, min_ctx.transport_fifo.sequence_mismatch_drop);
+	ttprintf("|   Link        : CRC %u  max frames %u  RX %lu B  TX %lu B\r\n",
+		min_ctx.transport_fifo.crc_fails, min_ctx.transport_fifo.n_frames_max,
+		uart_bytes_rx, uart_bytes_tx);
+	ttprintf("|   Clock       : remote %lu ms  diff %ld ms  resync %lu\r\n",
+		min_time.remote, min_time.diff, min_time.resync);
+	ttprintf("| %s", state->status[0] ? state->status : "Use [r] to reset counters; [q] to leave");
+	ttprintf("%s\r\n", reset);
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void con_draw_session(TERMINAL_HANDLE *handle, con_app_state_t *state, min_handshake_status_t *hs) {
+	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
+	const char *green = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN);
+	const char *yellow = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW);
+	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
+	const char *state_color = hs->state == MIN_HANDSHAKE_STATE_ESTABLISHED ? green : yellow;
+
+	ttprintf("| %sHANDSHAKE SESSION%s\r\n", cyan, reset);
+	ttprintf("|   State           : %s%s%s\r\n", state_color, con_state_name(hs->state), reset);
+	ttprintf("|   Client nonce    : 0x%08lX\r\n", hs->peer_nonce);
+	ttprintf("|   Device nonce    : 0x%08lX\r\n", hs->local_nonce);
+	ttprintf("|   Valid SYN       : %lu\r\n", hs->syn_count);
+	ttprintf("|   Established     : %lu\r\n", hs->established_count);
+	ttprintf("|   Rejected frames : %lu\r\n", hs->rejected_count);
+	ttprintf("|   Timeouts        : %lu\r\n", hs->timeout_count);
+	ttprintf("|   Required sent   : %lu\r\n", hs->required_count);
+	ttprintf("|   Protocol        : MIN handshake v1\r\n");
+	ttprintf("|   State machine   : LISTEN -> SYN-RECEIVED -> ESTABLISHED\r\n");
+	ttprintf("| %s", state->status[0] ? state->status : "Nonces change on every new session");
+	ttprintf("%s\r\n", reset);
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void con_draw_transport(TERMINAL_HANDLE *handle, con_app_state_t *state) {
+	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
+	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
+
+	ttprintf("| %sTRANSPORT STATISTICS%s\r\n", cyan, reset);
+	ttprintf("|   Dropped frames       : %lu\r\n", min_ctx.transport_fifo.dropped_frames);
+	ttprintf("|   Spurious ACKs        : %lu\r\n", min_ctx.transport_fifo.spurious_acks);
+	ttprintf("|   Resets received      : %lu\r\n", min_ctx.transport_fifo.resets_received);
+	ttprintf("|   Sequence mismatches  : %lu\r\n", min_ctx.transport_fifo.sequence_mismatch_drop);
+	ttprintf("|   Max frames in buffer : %u\r\n", min_ctx.transport_fifo.n_frames_max);
+	ttprintf("|   CRC errors           : %u\r\n", min_ctx.transport_fifo.crc_fails);
+	ttprintf("|   UART bytes RX/TX     : %lu / %lu\r\n", uart_bytes_rx, uart_bytes_tx);
+	ttprintf("|   Remote clock         : %lu ms\r\n", min_time.remote);
+	ttprintf("|   Clock difference     : %ld ms\r\n", min_time.diff);
+	ttprintf("|   Clock resyncs        : %lu\r\n", min_time.resync);
+	ttprintf("| %s", state->status[0] ? state->status : "Counters are cumulative since boot");
+	ttprintf("%s\r\n", reset);
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void con_draw_sockets(TERMINAL_HANDLE *handle, con_app_state_t *state) {
+	const char *cyan = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_CYAN);
+	const char *green = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_GREEN);
+	const char *yellow = TERM_getVT100Code(_VT100_FOREGROUND_COLOR, _VT100_YELLOW);
+	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
+
+	ttprintf("| %sCLI SOCKETS%s\r\n", cyan, reset);
+	ttprintf("|   #  State        Peer\r\n");
+	for(uint8_t i = 0; i < NUM_MIN_CON; i++){
+		uint8_t connected = socket_info[i].socket == SOCKET_CONNECTED;
+		ttprintf("|   %u  %s%-11s%s  %s\r\n", i,
+			connected ? green : yellow, connected ? "CONNECTED" : "DISCONNECTED", reset,
+			connected ? socket_info[i].info : "");
+	}
+	min_handshake_status_t hs;
+	min_handshake_get_status(&hs);
+	ttprintf("|   Handshake    : %s\r\n", con_state_name(hs.state));
+	ttprintf("| %s", state->status[0] ? state->status : "Connect a host to open a CLI socket");
+	ttprintf("%s\r\n", reset);
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static void con_app_draw(TERMINAL_HANDLE *handle, con_app_state_t *state) {
+	min_handshake_status_t hs;
+	min_handshake_get_status(&hs);
+	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
+	con_draw_header(handle, state);
+	if(state->view == CON_VIEW_SESSION){
+		con_draw_session(handle, state, &hs);
+	}else if(state->view == CON_VIEW_TRANSPORT){
+		con_draw_transport(handle, state);
+	}else if(state->view == CON_VIEW_SOCKETS){
+		con_draw_sockets(handle, state);
+	}else{
+		con_draw_overview(handle, state, &hs);
+	}
+}
+
+static uint8_t INPUT_con_app(TERMINAL_HANDLE *handle, uint16_t c) {
+	if(handle->currProgram->inputStream == NULL) return TERM_CMD_EXIT_SUCCESS;
+	con_app_state_t *state = (con_app_state_t *)handle->currProgram->userData;
+
+	if(c == 'q' || c == CTRL_C){
+		c = CTRL_C;
+		xStreamBufferSend(handle->currProgram->inputStream, &c, 1, 20);
+		return TERM_CMD_EXIT_SUCCESS;
+	}
+
+	switch(c){
+		case '1': state->view = CON_VIEW_OVERVIEW; break;
+		case '2': state->view = CON_VIEW_SESSION; break;
+		case '3': state->view = CON_VIEW_TRANSPORT; break;
+		case '4': state->view = CON_VIEW_SOCKETS; break;
+		case 'v':
+		case '\t':
+			state->view = (state->view + 1) % 4;
+			break;
+		case 'r':
+			con_reset_stats();
+			snprintf(state->status, sizeof(state->status), "Statistics reset");
+			break;
+		default:
+			return TERM_CMD_CONTINUE;
+	}
+	return TERM_CMD_CONTINUE;
+}
+
+static void TASK_con_app(void *pvParameters) {
+	TERMINAL_HANDLE *handle = (TERMINAL_HANDLE *)pvParameters;
+	con_app_state_t *state = (con_app_state_t *)handle->currProgram->userData;
+	char c = 0;
+
+	TERM_sendVT100Code(handle, _VT100_CURSOR_DISABLE, 0);
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+
+	do {
+		con_app_draw(handle, state);
+		xStreamBufferReceive(handle->currProgram->inputStream, &c, sizeof(c), pdMS_TO_TICKS(250));
+	} while(c != CTRL_C);
+
+	TERM_sendVT100Code(handle, _VT100_CURSOR_ENABLE, 0);
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+	vPortFree(state);
+	TERM_killProgramm(handle);
+}
+
+static uint8_t con_start_app(TERMINAL_HANDLE *handle, uint8_t view) {
+	con_app_state_t *state = pvPortMalloc(sizeof(con_app_state_t));
+	if(state == NULL){
+		ttprintf("Out of memory\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	state->view = view;
+	state->status[0] = 0;
+
+	TermProgram *prog = pvPortMalloc(sizeof(TermProgram));
+	if(prog == NULL){
+		vPortFree(state);
+		ttprintf("Out of memory\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	prog->inputHandler = INPUT_con_app;
+	prog->args = NULL;
+	prog->argCount = 0;
+	prog->userData = state;
+
+	TERM_sendVT100Code(handle, _VT100_RESET, 0);
+	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
+
+	if(xTaskCreate(TASK_con_app, "conmon", CON_APP_STACK, handle, tskIDLE_PRIORITY + 1, &prog->task) == pdFALSE){
+		vPortFree(state);
+		vPortFree(prog);
+		ttprintf("Failed to start MIN monitor\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	TERM_attachProgramm(handle, prog);
+	return TERM_CMD_EXIT_PROC_STARTED;
+}
+
+uint8_t CMD_con_app(TERMINAL_HANDLE *handle, uint8_t argCount, char **args) {
+	if(argCount == 0){
+		return con_start_app(handle, CON_VIEW_OVERVIEW);
+	}
+	if(strcmp(args[0], "-?") == 0){
+		ttprintf("Usage: con [app|overview|session|transport|sockets|info|numcon]\r\n"
+			"  con             Open the interactive MIN session monitor\r\n"
+			"  con session     Handshake state, nonces and counters\r\n"
+			"  con transport   Transport, CRC and clock statistics\r\n"
+			"  con sockets     CLI socket table\r\n"
+			"  con info        Print connected client text summary\r\n"
+			"  con numcon      Print connected client count\r\n");
+		return TERM_CMD_EXIT_SUCCESS;
+	}
+	if(strcmp(args[0], "info") == 0){
+		con_info(handle);
+		return TERM_CMD_EXIT_SUCCESS;
+	}
+	if(strcmp(args[0], "numcon") == 0){
+		con_numcon(handle);
+		return TERM_CMD_EXIT_SUCCESS;
+	}
+	if(strcmp(args[0], "session") == 0 || strcmp(args[0], "handshake") == 0){
+		return con_start_app(handle, CON_VIEW_SESSION);
+	}
+	if(strcmp(args[0], "transport") == 0 || strcmp(args[0], "min") == 0){
+		return con_start_app(handle, CON_VIEW_TRANSPORT);
+	}
+	if(strcmp(args[0], "sockets") == 0){
+		return con_start_app(handle, CON_VIEW_SOCKETS);
+	}
+	if(strcmp(args[0], "app") == 0 || strcmp(args[0], "overview") == 0){
+		return con_start_app(handle, CON_VIEW_OVERVIEW);
+	}
+	ttprintf("Unknown con view '%s'. Try 'con -?'\r\n", args[0]);
+	return TERM_CMD_EXIT_ERROR;
 }

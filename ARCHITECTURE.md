@@ -433,7 +433,8 @@ map/block sizes, IDs and flash offsets are checked before writing.
 
 `tterm/` provides a VT100 terminal, line editor/history/autocomplete, command
 registration, and terminal "programs" (status monitor, synth monitor, top,
-wizard, nvmmon, and the interactive `telemetry` layout/live-value editor).
+wizard, nvmmon, the interactive `telemetry` layout/live-value editor, and the
+interactive `con` MIN session/transport/socket monitor).
 Each CLI port has a `TERMINAL_HANDLE` and a stream buffer; a dedicated task
 feeds bytes into `TERM_processBuffer()`.
 

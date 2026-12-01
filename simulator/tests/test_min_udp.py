@@ -399,9 +399,7 @@ class MinUdpClient:
         if self.handshaken:
             return True
         nonce = int.from_bytes(os.urandom(4), "big") or 1
-        client_time = int(time.monotonic() * 1000) & 0xFFFFFFFF
-        syn = (bytes((CMD_HELLO_SYN, MIN_HANDSHAKE_VERSION)) +
-               struct.pack(">II", nonce, client_time))
+        syn = bytes((CMD_HELLO_SYN, MIN_HANDSHAKE_VERSION)) + struct.pack(">I", nonce)
         self.send_app(MIN_ID_COMMAND, syn)
         frame = self.wait_for(
             lambda f: f.app_id == MIN_ID_COMMAND
@@ -413,7 +411,9 @@ class MinUdpClient:
         if frame is None:
             return False
         server_nonce = struct.unpack(">I", frame.payload[6:10])[0]
-        ack = bytes((CMD_HELLO_ACK, MIN_HANDSHAKE_VERSION)) + struct.pack(">II", nonce, server_nonce)
+        client_time = int(time.monotonic() * 1000) & 0xFFFFFFFF
+        ack = (bytes((CMD_HELLO_ACK, MIN_HANDSHAKE_VERSION)) +
+               struct.pack(">III", nonce, server_nonce, client_time))
         self.send_app(MIN_ID_COMMAND, ack)
         self.handshaken = True
         return True

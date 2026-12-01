@@ -1347,19 +1347,19 @@ static void con_draw_overview(TERMINAL_HANDLE *handle, con_app_state_t *state, m
 	const char *state_color = hs->state == MIN_HANDSHAKE_STATE_ESTABLISHED ? green : yellow;
 
 	ttprintf("| %sSESSION%s\r\n", cyan, reset);
-	ttprintf("|   State       : %s%-14s%s  nonces %08lX / %08lX\r\n",
+	ttprintf("|   State       : %s%-14s%s  nonces %08X / %08X\r\n",
 		state_color, con_state_name(hs->state), reset, hs->peer_nonce, hs->local_nonce);
-	ttprintf("|   Handshakes  : SYN %lu  OK %lu  rejected %lu  timeout %lu  required %lu\r\n",
+	ttprintf("|   Handshakes  : SYN %u  OK %u  rejected %u  timeout %u  required %u\r\n",
 		hs->syn_count, hs->established_count, hs->rejected_count, hs->timeout_count, hs->required_count);
 	ttprintf("|   Sockets     : %u/%u connected\r\n", con_connected_sockets(), NUM_MIN_CON);
 	ttprintf("| %sTRANSPORT%s\r\n", cyan, reset);
-	ttprintf("|   Frames      : dropped %lu  spurious ACK %lu  resets %lu  seq mismatch %lu\r\n",
+	ttprintf("|   Frames      : dropped %u  spurious ACK %u  resets %u  seq mismatch %u\r\n",
 		min_ctx.transport_fifo.dropped_frames, min_ctx.transport_fifo.spurious_acks,
 		min_ctx.transport_fifo.resets_received, min_ctx.transport_fifo.sequence_mismatch_drop);
-	ttprintf("|   Link        : CRC %u  max frames %u  RX %lu B  TX %lu B\r\n",
+	ttprintf("|   Link        : CRC %u  max frames %u  RX %u B  TX %u B\r\n",
 		min_ctx.transport_fifo.crc_fails, min_ctx.transport_fifo.n_frames_max,
 		uart_bytes_rx, uart_bytes_tx);
-	ttprintf("|   Clock       : remote %lu ms  diff %ld ms  resync %lu\r\n",
+	ttprintf("|   Clock       : remote %u ms  diff %i ms  resync %u\r\n",
 		min_time.remote, min_time.diff, min_time.resync);
 	ttprintf("| %s", state->status[0] ? state->status : "Use [r] to reset counters; [q] to leave");
 	ttprintf("%s\r\n", reset);
@@ -1376,13 +1376,13 @@ static void con_draw_session(TERMINAL_HANDLE *handle, con_app_state_t *state, mi
 
 	ttprintf("| %sHANDSHAKE SESSION%s\r\n", cyan, reset);
 	ttprintf("|   State           : %s%s%s\r\n", state_color, con_state_name(hs->state), reset);
-	ttprintf("|   Client nonce    : 0x%08lX\r\n", hs->peer_nonce);
-	ttprintf("|   Device nonce    : 0x%08lX\r\n", hs->local_nonce);
-	ttprintf("|   Valid SYN       : %lu\r\n", hs->syn_count);
-	ttprintf("|   Established     : %lu\r\n", hs->established_count);
-	ttprintf("|   Rejected frames : %lu\r\n", hs->rejected_count);
-	ttprintf("|   Timeouts        : %lu\r\n", hs->timeout_count);
-	ttprintf("|   Required sent   : %lu\r\n", hs->required_count);
+	ttprintf("|   Client nonce    : 0x%08X\r\n", hs->peer_nonce);
+	ttprintf("|   Device nonce    : 0x%08X\r\n", hs->local_nonce);
+	ttprintf("|   Valid SYN       : %u\r\n", hs->syn_count);
+	ttprintf("|   Established     : %u\r\n", hs->established_count);
+	ttprintf("|   Rejected frames : %u\r\n", hs->rejected_count);
+	ttprintf("|   Timeouts        : %u\r\n", hs->timeout_count);
+	ttprintf("|   Required sent   : %u\r\n", hs->required_count);
 	ttprintf("|   Protocol        : MIN handshake v1\r\n");
 	ttprintf("|   State machine   : LISTEN -> SYN-RECEIVED -> ESTABLISHED\r\n");
 	ttprintf("| %s", state->status[0] ? state->status : "Nonces change on every new session");
@@ -1396,16 +1396,16 @@ static void con_draw_transport(TERMINAL_HANDLE *handle, con_app_state_t *state) 
 	const char *reset = TERM_getVT100Code(_VT100_RESET_ATTRIB, 0);
 
 	ttprintf("| %sTRANSPORT STATISTICS%s\r\n", cyan, reset);
-	ttprintf("|   Dropped frames       : %lu\r\n", min_ctx.transport_fifo.dropped_frames);
-	ttprintf("|   Spurious ACKs        : %lu\r\n", min_ctx.transport_fifo.spurious_acks);
-	ttprintf("|   Resets received      : %lu\r\n", min_ctx.transport_fifo.resets_received);
-	ttprintf("|   Sequence mismatches  : %lu\r\n", min_ctx.transport_fifo.sequence_mismatch_drop);
+	ttprintf("|   Dropped frames       : %u\r\n", min_ctx.transport_fifo.dropped_frames);
+	ttprintf("|   Spurious ACKs        : %u\r\n", min_ctx.transport_fifo.spurious_acks);
+	ttprintf("|   Resets received      : %u\r\n", min_ctx.transport_fifo.resets_received);
+	ttprintf("|   Sequence mismatches  : %u\r\n", min_ctx.transport_fifo.sequence_mismatch_drop);
 	ttprintf("|   Max frames in buffer : %u\r\n", min_ctx.transport_fifo.n_frames_max);
 	ttprintf("|   CRC errors           : %u\r\n", min_ctx.transport_fifo.crc_fails);
-	ttprintf("|   UART bytes RX/TX     : %lu / %lu\r\n", uart_bytes_rx, uart_bytes_tx);
-	ttprintf("|   Remote clock         : %lu ms\r\n", min_time.remote);
-	ttprintf("|   Clock difference     : %ld ms\r\n", min_time.diff);
-	ttprintf("|   Clock resyncs        : %lu\r\n", min_time.resync);
+	ttprintf("|   UART bytes RX/TX     : %u / %u\r\n", uart_bytes_rx, uart_bytes_tx);
+	ttprintf("|   Remote clock         : %u ms\r\n", min_time.remote);
+	ttprintf("|   Clock difference     : %i ms\r\n", min_time.diff);
+	ttprintf("|   Clock resyncs        : %u\r\n", min_time.resync);
 	ttprintf("| %s", state->status[0] ? state->status : "Counters are cumulative since boot");
 	ttprintf("%s\r\n", reset);
 	ttprintf("+--------------------------------------------------------------------------+\r\n");

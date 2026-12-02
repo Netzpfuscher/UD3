@@ -791,7 +791,99 @@ void min_event(uint8_t command, uint8_t *min_payload, uint8_t len_payload){
 #define VMS_WRT_MAP_HEADER 2
 #define VMS_WRT_MAP_DATA   3
 #define VMS_WRT_FLUSH      4
-#define VMS_WIRE_SIZE (sizeof(VMS_WIRE_DATA_t)) 
+#define VMS_CMD_READBACK   0x10
+#define VMS_WIRE_SIZE (sizeof(VMS_WIRE_DATA_t))
+
+#define VMS_RB_BLOCKS 0
+#define VMS_RB_MAPS   1
+#define VMS_RB_FLUSH  2
+
+static uint8_t vms_readback_active;
+static uint8_t vms_readback_phase;
+static uint32_t vms_readback_block;
+static uint32_t vms_readback_block_count;
+static uint8_t *vms_readback_map;
+static uint8_t vms_readback_entry;
+static uint8_t vms_readback_header_sent;
+
+static void vms_readback_start(void) {
+	if (vms_upload.map_header != NULL) {
+		alarm_push(ALM_PRIO_WARN, "COM: VMS upload in progress", 0);
+		return;
+	}
+	vms_readback_block_count = nvm_get_blk_cnt((const VMS_Block_t *)NVM_blocks);
+	vms_readback_block = 1;
+	vms_readback_map = (uint8_t *)NVM_mapMem;
+	vms_readback_entry = 0;
+	vms_readback_header_sent = 0;
+	vms_readback_phase = vms_readback_block_count ? VMS_RB_BLOCKS : VMS_RB_MAPS;
+	vms_readback_active = 1;
+}
+
+static void vms_readback_service(void) {
+	if (!vms_readback_active) return;
+	uint8_t packet[1 + sizeof(VMS_WIRE_DATA_t)];
+	uintptr_t map_end = (uintptr_t)NVM_mapMem + MAPMEM_SIZE;
+
+	if (vms_readback_phase == VMS_RB_BLOCKS) {
+		if (vms_readback_block > vms_readback_block_count) {
+			vms_readback_phase = VMS_RB_MAPS;
+			return;
+		}
+		VMS_WIRE_DATA_t wire;
+		memset(&wire, 0, sizeof(wire));
+		wire.id = vms_readback_block;
+		memcpy(&wire.block, &NVM_blocks[vms_readback_block], sizeof(VMS_Block_t));
+		packet[0] = VMS_WRT_BLOCK;
+		memcpy(&packet[1], &wire, sizeof(wire));
+		if (!min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1 + sizeof(wire))) return;
+		vms_readback_block++;
+		return;
+	}
+
+	if (vms_readback_phase == VMS_RB_MAPS) {
+		MAPTABLE_HEADER_t *map = (MAPTABLE_HEADER_t *)vms_readback_map;
+		if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) > map_end ||
+		    map->listEntries == 0 || map->listEntries == 0xff) {
+			vms_readback_phase = VMS_RB_FLUSH;
+			return;
+		}
+		if (!vms_readback_header_sent) {
+			MAP_HEADER_WIRE_DATA_t wire;
+			memset(&wire, 0, sizeof(wire));
+			memcpy(&wire.header, map, sizeof(MAPTABLE_HEADER_t));
+			packet[0] = VMS_WRT_MAP_HEADER;
+			memcpy(&packet[1], &wire, sizeof(wire));
+			if (!min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1 + sizeof(wire))) return;
+			vms_readback_header_sent = 1;
+			return;
+		}
+		if (vms_readback_entry < map->listEntries) {
+			if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) +
+			    (vms_readback_entry + 1) * sizeof(MAPTABLE_ENTRY_t) > map_end) {
+				vms_readback_phase = VMS_RB_FLUSH;
+				return;
+			}
+			packet[0] = VMS_WRT_MAP_DATA;
+			memcpy(&packet[1], MAPPER_ENTRY_FROM_HEADER(map, vms_readback_entry), sizeof(MAPTABLE_ENTRY_t));
+			if (!min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1 + sizeof(MAPTABLE_ENTRY_t))) return;
+			vms_readback_entry++;
+			return;
+		}
+		vms_readback_map += sizeof(MAPTABLE_HEADER_t) +
+			((uint32_t)map->listEntries * sizeof(MAPTABLE_ENTRY_t));
+		vms_readback_entry = 0;
+		vms_readback_header_sent = 0;
+		return;
+	}
+
+	if (vms_readback_phase == VMS_RB_FLUSH) {
+		packet[0] = VMS_WRT_FLUSH;
+		if (min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1)) {
+			vms_readback_active = 0;
+		}
+	}
+}
 
 /**
  * @brief Process VMS (Voice Memory System) data writes to EEPROM
@@ -838,6 +930,9 @@ void min_vms(uint8_t *min_payload, uint8_t len_payload){
     len_payload--;
     
     switch (packet_type){
+        case VMS_CMD_READBACK:
+            vms_readback_start();
+            break;
         case VMS_WRT_BLOCK: {
             if(len_payload < VMS_WIRE_SIZE || (len_payload % VMS_WIRE_SIZE) != 0){
                 alarm_push(ALM_PRIO_WARN, "COM: Malformed block write", len_payload);
@@ -1017,6 +1112,7 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
                 }
                 if(!any_connected){
                     min_vms_discard();
+                    vms_readback_active = 0;
                     signal_stream_enabled = 0;
                     /* The last CLI socket represents the host session. Close the
                      * MIN handshake with it so the next client must renegotiate. */
@@ -1242,6 +1338,7 @@ void tsk_min_TaskProc(void *pvParameters) {
         
             //Service the wire once per cycle, not once per socket.
             poll_UART();
+            vms_readback_service();
             for(i=0;i<NUM_MIN_CON;i++){
                 if(socket_info[i].socket!=SOCKET_DISCONNECTED){   
                     uint16_t eth_bytes=xStreamBufferBytesAvailable(min_port[i].tx);

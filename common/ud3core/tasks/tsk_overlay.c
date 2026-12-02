@@ -556,6 +556,7 @@ void tsk_overlay_TaskProc(void *pvParameters) {
 		/* `#START TASK_LOOP_CODE` */
         xSemaphoreTake(portM->term_block, portMAX_DELAY);
         min_signals_service();
+        min_vms_readback_service();
         show_overlay_100ms(handle);
         if(cnt<3){
             cnt++;

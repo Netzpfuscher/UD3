@@ -113,6 +113,11 @@ void min_handshake_reset_stats(void);
 void min_signals_service(void);
 
 /**
+ * @brief Service queued VMS readback transmissions from the overlay task.
+ */
+void min_vms_readback_service(void);
+
+/**
  * @brief Queue a MIN protocol frame for transmission
  *
  * @param id MIN protocol message ID

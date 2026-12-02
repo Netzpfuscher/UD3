@@ -805,6 +805,10 @@ static uint32_t vms_readback_block_count;
 static uint8_t *vms_readback_map;
 static uint8_t vms_readback_entry;
 static uint8_t vms_readback_header_sent;
+static uint32_t vms_readback_last_service_ms;
+
+#define VMS_RB_FRAMES_PER_SERVICE 4U
+#define VMS_RB_SERVICE_MIN_INTERVAL_MS 50U
 
 static void vms_readback_start(void) {
 	if (vms_upload.map_header != NULL) {
@@ -817,18 +821,18 @@ static void vms_readback_start(void) {
 	vms_readback_entry = 0;
 	vms_readback_header_sent = 0;
 	vms_readback_phase = vms_readback_block_count ? VMS_RB_BLOCKS : VMS_RB_MAPS;
+	vms_readback_last_service_ms = 0;
 	vms_readback_active = 1;
 }
 
-static void vms_readback_service(void) {
-	if (!vms_readback_active) return;
+static uint8_t vms_readback_step(void) {
 	uint8_t packet[1 + sizeof(VMS_WIRE_DATA_t)];
 	uintptr_t map_end = (uintptr_t)NVM_mapMem + MAPMEM_SIZE;
 
 	if (vms_readback_phase == VMS_RB_BLOCKS) {
 		if (vms_readback_block > vms_readback_block_count) {
 			vms_readback_phase = VMS_RB_MAPS;
-			return;
+			return 1;
 		}
 		VMS_WIRE_DATA_t wire;
 		memset(&wire, 0, sizeof(wire));
@@ -836,9 +840,9 @@ static void vms_readback_service(void) {
 		memcpy(&wire.block, &NVM_blocks[vms_readback_block], sizeof(VMS_Block_t));
 		packet[0] = VMS_WRT_BLOCK;
 		memcpy(&packet[1], &wire, sizeof(wire));
-		if (!min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1 + sizeof(wire))) return;
+		if (!min_queue(MIN_ID_VMS, packet, 1 + sizeof(wire), 0)) return 0;
 		vms_readback_block++;
-		return;
+		return 1;
 	}
 
 	if (vms_readback_phase == VMS_RB_MAPS) {
@@ -846,7 +850,7 @@ static void vms_readback_service(void) {
 		if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) > map_end ||
 		    map->listEntries == 0 || map->listEntries == 0xff) {
 			vms_readback_phase = VMS_RB_FLUSH;
-			return;
+			return 1;
 		}
 		if (!vms_readback_header_sent) {
 			MAP_HEADER_WIRE_DATA_t wire;
@@ -854,34 +858,49 @@ static void vms_readback_service(void) {
 			memcpy(&wire.header, map, sizeof(MAPTABLE_HEADER_t));
 			packet[0] = VMS_WRT_MAP_HEADER;
 			memcpy(&packet[1], &wire, sizeof(wire));
-			if (!min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1 + sizeof(wire))) return;
+			if (!min_queue(MIN_ID_VMS, packet, 1 + sizeof(wire), 0)) return 0;
 			vms_readback_header_sent = 1;
-			return;
+			return 1;
 		}
 		if (vms_readback_entry < map->listEntries) {
 			if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) +
 			    (vms_readback_entry + 1) * sizeof(MAPTABLE_ENTRY_t) > map_end) {
 				vms_readback_phase = VMS_RB_FLUSH;
-				return;
+				return 1;
 			}
 			packet[0] = VMS_WRT_MAP_DATA;
 			memcpy(&packet[1], MAPPER_ENTRY_FROM_HEADER(map, vms_readback_entry), sizeof(MAPTABLE_ENTRY_t));
-			if (!min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1 + sizeof(MAPTABLE_ENTRY_t))) return;
+			if (!min_queue(MIN_ID_VMS, packet, 1 + sizeof(MAPTABLE_ENTRY_t), 0)) return 0;
 			vms_readback_entry++;
-			return;
+			return 1;
 		}
 		vms_readback_map += sizeof(MAPTABLE_HEADER_t) +
 			((uint32_t)map->listEntries * sizeof(MAPTABLE_ENTRY_t));
 		vms_readback_entry = 0;
 		vms_readback_header_sent = 0;
-		return;
+		return 1;
 	}
 
 	if (vms_readback_phase == VMS_RB_FLUSH) {
 		packet[0] = VMS_WRT_FLUSH;
-		if (min_queue_frame(&min_ctx, MIN_ID_VMS, packet, 1)) {
+		if (min_queue(MIN_ID_VMS, packet, 1, 0)) {
 			vms_readback_active = 0;
+			return 1;
 		}
+	}
+	return 0;
+}
+
+void min_vms_readback_service(void) {
+	if (!vms_readback_active) return;
+	uint32_t now = min_time_ms();
+	if (vms_readback_last_service_ms != 0 &&
+	    (uint32_t)(now - vms_readback_last_service_ms) < VMS_RB_SERVICE_MIN_INTERVAL_MS) {
+		return;
+	}
+	vms_readback_last_service_ms = now;
+	for (uint8_t i = 0; i < VMS_RB_FRAMES_PER_SERVICE && vms_readback_active; i++) {
+		if (!vms_readback_step()) break;
 	}
 }
 
@@ -1338,7 +1357,6 @@ void tsk_min_TaskProc(void *pvParameters) {
         
             //Service the wire once per cycle, not once per socket.
             poll_UART();
-            vms_readback_service();
             for(i=0;i<NUM_MIN_CON;i++){
                 if(socket_info[i].socket!=SOCKET_DISCONNECTED){   
                     uint16_t eth_bytes=xStreamBufferBytesAvailable(min_port[i].tx);

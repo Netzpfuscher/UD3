@@ -393,37 +393,36 @@ static int32_t signal_read_value(uint8_t id) {
 }
 
 static void signal_send_metadata(void) {
+	/* Send a few entries per overlay service pass so a 100 ms task period
+	 * still returns the complete table promptly without filling the FIFO. */
+	for (uint8_t sent = 0; sent < 8 && signal_meta_index < HW_SIGNAL_COUNT; sent++) {
+		const hw_signal_meta_t *meta = &hw_signals[signal_meta_index];
+		uint8_t payload[64];
+		uint8_t pos = 0;
+		payload[pos++] = SIGNAL_RSP_METADATA;
+		payload[pos++] = meta->id;
+		payload[pos++] = meta->kind;
+		signal_write_i32(&payload[pos], meta->min_value); pos += 4;
+		signal_write_i32(&payload[pos], meta->max_value); pos += 4;
+		signal_write_i32(&payload[pos], meta->divider); pos += 4;
+		uint8_t name_len = (uint8_t)strlen(meta->name);
+		if (name_len > 24) name_len = 24;
+		memcpy(&payload[pos], meta->name, name_len);
+		pos += name_len;
+		payload[pos++] = 0;
+		uint8_t unit_len = (uint8_t)strlen(meta->unit);
+		if (unit_len > 8) unit_len = 8;
+		memcpy(&payload[pos], meta->unit, unit_len);
+		pos += unit_len;
+		payload[pos++] = 0;
+		if (pos > 255 || !min_queue(MIN_ID_SIGNALS, payload, pos, 0)) break;
+		signal_meta_index++;
+	}
 	if (signal_meta_index >= HW_SIGNAL_COUNT) {
 		uint8_t end[2] = {SIGNAL_RSP_METADATA_END, (uint8_t)HW_SIGNAL_COUNT};
-		if (min_queue_has_space_for_frame(&min_ctx, sizeof(end))) {
-			min_queue_frame(&min_ctx, MIN_ID_SIGNALS, end, sizeof(end));
+		if (min_queue(MIN_ID_SIGNALS, end, sizeof(end), 0)) {
 			signal_meta_pending = 0;
 		}
-		return;
-	}
-	const hw_signal_meta_t *meta = &hw_signals[signal_meta_index];
-	uint8_t payload[64];
-	uint8_t pos = 0;
-	payload[pos++] = SIGNAL_RSP_METADATA;
-	payload[pos++] = meta->id;
-	payload[pos++] = meta->kind;
-	signal_write_i32(&payload[pos], meta->min_value); pos += 4;
-	signal_write_i32(&payload[pos], meta->max_value); pos += 4;
-	signal_write_i32(&payload[pos], meta->divider); pos += 4;
-	uint8_t name_len = (uint8_t)strlen(meta->name);
-	if (name_len > 24) name_len = 24;
-	memcpy(&payload[pos], meta->name, name_len);
-	pos += name_len;
-	payload[pos++] = 0;
-	uint8_t unit_len = (uint8_t)strlen(meta->unit);
-	if (unit_len > 8) unit_len = 8;
-	memcpy(&payload[pos], meta->unit, unit_len);
-	pos += unit_len;
-	payload[pos++] = 0;
-	if (pos > 255) return;
-	if (min_queue_has_space_for_frame(&min_ctx, pos)) {
-		min_queue_frame(&min_ctx, MIN_ID_SIGNALS, payload, pos);
-		signal_meta_index++;
 	}
 }
 
@@ -437,9 +436,7 @@ static void signal_send_values(void) {
 		signal_write_i32(&payload[pos], signal_read_value(hw_signals[i].id));
 		pos += 4;
 	}
-	if (min_queue_has_space_for_frame(&min_ctx, pos)) {
-		min_queue_frame(&min_ctx, MIN_ID_SIGNALS, payload, pos);
-	}
+	(void)min_queue(MIN_ID_SIGNALS, payload, pos, 0);
 }
 
 static void signal_process_command(uint8_t *payload, uint8_t len) {
@@ -453,7 +450,7 @@ static void signal_process_command(uint8_t *payload, uint8_t len) {
 	}
 }
 
-static void signal_service(void) {
+void min_signals_service(void) {
 	if (signal_meta_pending) {
 		signal_send_metadata();
 	}
@@ -1212,7 +1209,6 @@ void tsk_min_TaskProc(void *pvParameters) {
         
             //Service the wire once per cycle, not once per socket.
             poll_UART();
-            signal_service();
             for(i=0;i<NUM_MIN_CON;i++){
                 if(socket_info[i].socket!=SOCKET_DISCONNECTED){   
                     uint16_t eth_bytes=xStreamBufferBytesAvailable(min_port[i].tx);

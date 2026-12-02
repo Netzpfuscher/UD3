@@ -107,6 +107,12 @@ void min_handshake_get_status(min_handshake_status_t *status);
 void min_handshake_reset_stats(void);
 
 /**
+ * @brief Service queued hardware-signal metadata/value transmissions.
+ * Called from the overlay task at a 100 ms cadence.
+ */
+void min_signals_service(void);
+
+/**
  * @brief Queue a MIN protocol frame for transmission
  *
  * @param id MIN protocol message ID

@@ -75,6 +75,7 @@ SemaphoreHandle_t min_Semaphore;
 #include "min_id.h"
 #include "telemetry.h"
 #include "tasks/tsk_analog.h"
+#include "helper/teslaterm.h"
 #include "stream_buffer.h" 
 #include "helper/printf.h" 
 
@@ -392,27 +393,59 @@ static int32_t signal_read_value(uint8_t id) {
 	}
 }
 
+static const TELE *signal_telemetry_source(uint8_t id) {
+	switch (id) {
+		case 20: return &tt.n.bus_status;
+		case 21: return &tt.n.temp1;
+		case 22: return &tt.n.temp2;
+		case 23: return &tt.n.bus_v;
+		case 24: return &tt.n.batt_v;
+		case 25: return &tt.n.batt_i;
+		case 26: return &tt.n.driver_v;
+		case 27: return &tt.n.primary_i;
+		case 28: return &tt.n.avg_power;
+		default: return NULL;
+	}
+}
+
+static const char *signal_unit_name(uint8_t unit) {
+	return unit <= TT_UNIT_mV ? units[unit] : "";
+}
+
 static void signal_send_metadata(void) {
 	/* Send a few entries per overlay service pass so a 100 ms task period
 	 * still returns the complete table promptly without filling the FIFO. */
 	for (uint8_t sent = 0; sent < 8 && signal_meta_index < HW_SIGNAL_COUNT; sent++) {
 		const hw_signal_meta_t *meta = &hw_signals[signal_meta_index];
+		const TELE *tele = signal_telemetry_source(meta->id);
+		const char *name = meta->name;
+		const char *unit = meta->unit;
+		int32_t min_value = meta->min_value;
+		int32_t max_value = meta->max_value;
+		int32_t divider = meta->divider;
+		if (tele != NULL) {
+			min_value = (int32_t)tele->min;
+			max_value = (int32_t)tele->max;
+			divider = tele->divider ? tele->divider : 1;
+			name = tele->name;
+			unit = signal_unit_name(tele->unit);
+		}
 		uint8_t payload[64];
 		uint8_t pos = 0;
 		payload[pos++] = SIGNAL_RSP_METADATA;
 		payload[pos++] = meta->id;
 		payload[pos++] = meta->kind;
-		signal_write_i32(&payload[pos], meta->min_value); pos += 4;
-		signal_write_i32(&payload[pos], meta->max_value); pos += 4;
-		signal_write_i32(&payload[pos], meta->divider); pos += 4;
-		uint8_t name_len = (uint8_t)strlen(meta->name);
+		signal_write_i32(&payload[pos], min_value); pos += 4;
+		signal_write_i32(&payload[pos], max_value); pos += 4;
+		signal_write_i32(&payload[pos], divider); pos += 4;
+		uint8_t name_len = (uint8_t)strlen(name);
 		if (name_len > 24) name_len = 24;
-		memcpy(&payload[pos], meta->name, name_len);
+		memcpy(&payload[pos], name, name_len);
 		pos += name_len;
 		payload[pos++] = 0;
-		uint8_t unit_len = (uint8_t)strlen(meta->unit);
+		uint8_t unit_len = (uint8_t)strlen(unit);
 		if (unit_len > 8) unit_len = 8;
-		memcpy(&payload[pos], meta->unit, unit_len);
+		memcpy(&payload[pos], unit, unit_len);
 		pos += unit_len;
 		payload[pos++] = 0;
 		if (pos > 255 || !min_queue(MIN_ID_SIGNALS, payload, pos, 0)) break;

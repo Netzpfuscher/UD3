@@ -234,8 +234,8 @@ void init_telemetry(){
     tt.n.tx_datarate.min = 0;
     tt.n.tx_datarate.max = 57600;
     tt.n.tx_datarate.offset = 0;
-    tt.n.tx_datarate.unit = TT_UNIT_PERCENT;
-    tt.n.tx_datarate.divider = 1;
+    tt.n.tx_datarate.unit = TT_UNIT_NONE;
+    tt.n.tx_datarate.divider = 0;
     tt.n.tx_datarate.high_res = pdTRUE;
     tt.n.tx_datarate.resend_time = TT_FAST;
     tt.n.tx_datarate.chart = TT_NO_TELEMETRY;
@@ -246,8 +246,8 @@ void init_telemetry(){
     tt.n.rx_datarate.min = 0;
     tt.n.rx_datarate.max = 57600;
     tt.n.rx_datarate.offset = 0;
-    tt.n.rx_datarate.unit = TT_UNIT_W;
-    tt.n.rx_datarate.divider = 1;
+    tt.n.rx_datarate.unit = TT_UNIT_NONE;
+    tt.n.rx_datarate.divider = 0;
     tt.n.rx_datarate.high_res = pdTRUE;
     tt.n.rx_datarate.resend_time = TT_FAST;
     tt.n.rx_datarate.chart = TT_NO_TELEMETRY;
@@ -268,11 +268,11 @@ void init_telemetry(){
     tt.n.grid_scale.name = "Grid_scale";
     tt.n.grid_scale.value = 0;
     tt.n.grid_scale.min = 0;
-    tt.n.grid_scale.max = 1000;
+    tt.n.grid_scale.max = 100;
     tt.n.grid_scale.offset = 0;
     tt.n.grid_scale.unit = TT_UNIT_PERCENT;
     tt.n.grid_scale.divider = 10;
-    tt.n.grid_scale.high_res = pdFALSE;
+    tt.n.grid_scale.high_res = pdTRUE;
     tt.n.grid_scale.resend_time = TT_FAST;
     tt.n.grid_scale.chart = TT_NO_TELEMETRY;
     tt.n.grid_scale.gauge = TT_NO_TELEMETRY;

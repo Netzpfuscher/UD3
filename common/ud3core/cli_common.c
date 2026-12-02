@@ -63,6 +63,7 @@
 #include "qcw.h"
 #include "system.h"
 #include "SidFilter.h"
+#include "TTerm.h"
 
 #include "helper/digipot.h"
 
@@ -1500,11 +1501,11 @@ void send_signal_state_new(uint8_t signal, uint8_t inverted, TERMINAL_HANDLE * h
     if(inverted) signal = !signal; 
     if(signal){
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_RED);
-        ttprintf("true \r\n");
+        ttprintf("[####] ON \r\n");
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE); 
     }else{
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_GREEN);
-        ttprintf("false\r\n");
+        ttprintf("[....] OFF\r\n");
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
     }
 }
@@ -1519,11 +1520,11 @@ void send_signal_state_wo_new(uint8_t signal, uint8_t inverted, TERMINAL_HANDLE 
     if(inverted) signal = !signal; 
     if(signal){
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_RED);
-        ttprintf("true ");
+        ttprintf("[####] ON ");
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
     }else{
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_GREEN);
-        ttprintf("false");
+        ttprintf("[....] OFF");
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
     }
 }
@@ -1539,93 +1540,234 @@ void send_signal_state_wo_new(uint8_t signal, uint8_t inverted, TERMINAL_HANDLE 
  * @param args Argument array
  * @return TERM_CMD_EXIT_SUCCESS
  */
+typedef struct {
+	uint8_t category;
+} signal_mon_state_t;
+
+#define SIGNAL_MON_CAT_INPUTS   0
+#define SIGNAL_MON_CAT_FAULTS   1
+#define SIGNAL_MON_CAT_OUTPUTS  2
+#define SIGNAL_MON_CAT_ANALOG   3
+#define SIGNAL_MON_CAT_COUNT    4
+
+static const char *signal_monitor_category_name(uint8_t category) {
+	switch (category) {
+		case SIGNAL_MON_CAT_INPUTS:  return "Inputs";
+		case SIGNAL_MON_CAT_FAULTS:  return "Faults";
+		case SIGNAL_MON_CAT_OUTPUTS: return "Outputs";
+		case SIGNAL_MON_CAT_ANALOG:  return "Analog";
+		default:                     return "?";
+	}
+}
+
+static void signal_monitor_print_menu(TERMINAL_HANDLE *handle, uint8_t selected) {
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("| SIGNAL MONITOR                         [q] quit  [TAB] next category    |\r\n");
+	ttprintf("| View: ");
+	for (uint8_t i = 0; i < SIGNAL_MON_CAT_COUNT; i++) {
+		if (i == selected) {
+			TERM_sendVT100Code(handle, _VT100_BRIGHT, 0);
+			TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_CYAN);
+			ttprintf("[%s]", signal_monitor_category_name(i));
+			TERM_sendVT100Code(handle, _VT100_RESET_ATTRIB, 0);
+		} else {
+			ttprintf(" %s ", signal_monitor_category_name(i));
+		}
+		if (i + 1 < SIGNAL_MON_CAT_COUNT) ttprintf(" | ");
+	}
+	ttprintf("\r\n+--------------------------------------------------------------------------+\r\n");
+}
+
+static void signal_monitor_print_inputs(TERMINAL_HANDLE *handle) {
+	ttprintf("+-- INPUTS ----------------------------------------------------------------+\r\n");
+	ttprintf("| UVLO pin: ");
+	send_signal_state_wo_new(UVLO_Read(), pdTRUE, handle);
+	ttprintf("| Clock failure: ");
+#ifndef SIMULATOR
+	send_signal_state_new(!(CY_GET_XTND_REG8((void CYFAR *)CYREG_FASTCLK_XMHZ_CSR) & 0x80u), pdTRUE, handle);
+#else
+	send_signal_state_new(1, pdTRUE, handle);
+#endif
+	ttprintf("| Combined fault pin: ");
+	send_signal_state_new(system_fault_Read(), pdTRUE, handle);
+}
+
+static void signal_monitor_print_faults(TERMINAL_HANDLE *handle) {
+	ttprintf("+-- FAULTS ----------------------------------------------------------------+");
+	ttprintf("\r\n| Driver undervoltage: ");
+	send_signal_state_new(sysfault.uvlo, pdFALSE, handle);
+	ttprintf("| Temp 1: ");
+	send_signal_state_wo_new(sysfault.temp1, pdFALSE, handle);
+	ttprintf("  Temp 2: ");
+	send_signal_state_new(sysfault.temp2, pdFALSE, handle);
+	ttprintf("| Fuse: ");
+	send_signal_state_wo_new(sysfault.fuse, pdFALSE, handle);
+	ttprintf("  Charging: ");
+	send_signal_state_new(sysfault.charge, pdFALSE, handle);
+	ttprintf("| Watchdog: ");
+	send_signal_state_wo_new(sysfault.watchdog, pdFALSE, handle);
+	ttprintf("  EEPROM: ");
+	send_signal_state_new(sysfault.eeprom, pdFALSE, handle);
+	ttprintf("| Bus UVLO: ");
+	send_signal_state_wo_new(sysfault.bus_uv, pdFALSE, handle);
+	ttprintf("  Feedback: ");
+	send_signal_state_new(sysfault.feedback, pdFALSE, handle);
+	ttprintf("| Interlock: ");
+	send_signal_state_wo_new(sysfault.interlock, pdFALSE, handle);
+	ttprintf("  Link: ");
+	send_signal_state_new(sysfault.link_state, pdFALSE, handle);
+	ttprintf("| Feedback errors: %4u\r\n", feedback_error_cnt);
+}
+
+static void signal_monitor_print_outputs(TERMINAL_HANDLE *handle) {
+	ttprintf("+-- OUTPUTS ---------------------------------------------------------------+\r\n");
+	ttprintf("| Relay 1: ");
+	send_signal_state_wo_new(relay_read_bus(), pdFALSE, handle);
+	ttprintf("| Relay 2: ");
+	send_signal_state_wo_new(relay_read_charge_end(), pdFALSE, handle);
+	ttprintf("| Relay 3: ");
+	send_signal_state_wo_new(Relay3_Read(), pdFALSE, handle);
+	ttprintf("| Relay 4: ");
+	send_signal_state_new(Relay4_Read(), pdFALSE, handle);
+	ttprintf("| Fan: ");
+	send_signal_state_new(Fan_Read(), pdFALSE, handle);
+	ttprintf("| Bus status: ");
+	TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_CYAN);
+	switch (tt.n.bus_status.value) {
+		case BUS_BATT_OV_FLT:
+			ttprintf("Overvoltage");
+			break;
+		case BUS_BATT_UV_FLT:
+			ttprintf("Undervoltage");
+			break;
+		case BUS_CHARGING:
+			ttprintf("Charging");
+			break;
+		case BUS_OFF:
+			ttprintf("Off");
+			break;
+		case BUS_READY:
+			ttprintf("Ready");
+			break;
+		case BUS_TEMP1_FAULT:
+			ttprintf("Temperature fault");
+			break;
+		default:
+			ttprintf("Unknown");
+			break;
+	}
+	TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
+	ttprintf("\r\n");
+}
+
+static void signal_monitor_print_analog(TERMINAL_HANDLE *handle) {
+	adc_sample_t *print_sample = tsk_analog_get_readable_buffer();
+	ttprintf("+-- ANALOG ----------------------------------------------------------------+\r\n");
+	ttprintf("| Temp 1: %i.%i*C  Temp 2: %i.%i*C\r\n", tt.n.temp1.value / 10, tt.n.temp1.value % 10, tt.n.temp2.value / 10, tt.n.temp2.value % 10);
+	ttprintf("| Vbus: %u mV  Vbatt: %u mV\r\n", ADC_CountsTo_mVolts(print_sample->v_bus), ADC_CountsTo_mVolts(print_sample->v_batt));
+	ttprintf("| Ibus: %u mV  Vdriver: %u mV\r\n", ADC_CountsTo_mVolts(print_sample->i_bus), tt.n.driver_v.value);
+}
+
+static void signal_monitor_draw(TERMINAL_HANDLE *handle, signal_mon_state_t *state) {
+	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
+	signal_monitor_print_menu(handle, state->category);
+
+	switch (state->category) {
+		case SIGNAL_MON_CAT_INPUTS:
+			signal_monitor_print_inputs(handle);
+			break;
+		case SIGNAL_MON_CAT_FAULTS:
+			signal_monitor_print_faults(handle);
+			break;
+		case SIGNAL_MON_CAT_OUTPUTS:
+			signal_monitor_print_outputs(handle);
+			break;
+		case SIGNAL_MON_CAT_ANALOG:
+			signal_monitor_print_analog(handle);
+			break;
+		default:
+			break;
+	}
+
+	ttprintf("+--------------------------------------------------------------------------+\r\n");
+	ttprintf("\x1b[J");
+}
+
+static uint8_t signal_monitor_input(TERMINAL_HANDLE *handle, uint16_t c) {
+	if (handle->currProgram->inputStream == NULL) return TERM_CMD_EXIT_SUCCESS;
+	switch (c) {
+		case '\t':
+			xStreamBufferSend(handle->currProgram->inputStream, &c, 1, 20);
+			return TERM_CMD_EXIT_SUCCESS;
+		case 'q':
+		case CTRL_C:
+			c = CTRL_C;
+			xStreamBufferSend(handle->currProgram->inputStream, &c, 1, 20);
+			return TERM_CMD_EXIT_SUCCESS;
+		default:
+			return TERM_CMD_CONTINUE;
+	}
+}
+
+static void signal_monitor_task(void *pvParameters) {
+	TERMINAL_HANDLE *handle = (TERMINAL_HANDLE *)pvParameters;
+	signal_mon_state_t *state = (signal_mon_state_t *)handle->currProgram->userData;
+	char c = 0;
+
+	TERM_sendVT100Code(handle, _VT100_CURSOR_DISABLE, 0);
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+
+	do {
+		signal_monitor_draw(handle, state);
+		xStreamBufferReceive(handle->currProgram->inputStream, &c, sizeof(c), pdMS_TO_TICKS(300));
+		if (c == '\t') {
+			state->category = (state->category + 1) % SIGNAL_MON_CAT_COUNT;
+			TERM_sendVT100Code(handle, _VT100_CLS, 0);
+			c = 0;
+		}
+	} while (c != CTRL_C);
+
+	TERM_sendVT100Code(handle, _VT100_CURSOR_ENABLE, 0);
+	TERM_sendVT100Code(handle, _VT100_CLS, 0);
+	vPortFree(state);
+	TERM_killProgramm(handle);
+}
+
 uint8_t CMD_signals(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
-    TERM_sendVT100Code(handle, _VT100_CLS, 0);
-    TERM_sendVT100Code(handle, _VT100_CURSOR_DISABLE, 0);
-    do{
-        TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
-        ttprintf("Signal state [CTRL+C] for quit:\r\n");
-        ttprintf("**************************\r\n");
-        ttprintf("UVLO pin: ");
-        send_signal_state_wo_new(UVLO_Read(), pdTRUE, handle);
-        ttprintf(" Clock failure: ");
-        #ifndef SIMULATOR
-        send_signal_state_new(!(CY_GET_XTND_REG8((void CYFAR *)CYREG_FASTCLK_XMHZ_CSR) & 0x80u),pdTRUE,handle);
-        #else
-        send_signal_state_new(1,pdTRUE,handle);
-        #endif
-        ttprintf("Sysfault driver undervoltage: ");
-        send_signal_state_new(sysfault.uvlo,pdFALSE,handle);
-        ttprintf("Sysfault Temp 1: ");
-        send_signal_state_wo_new(sysfault.temp1,pdFALSE,handle);
-        ttprintf(" Temp 2: ");
-        send_signal_state_new(sysfault.temp2,pdFALSE,handle);
-        ttprintf("Sysfault fuse: ");
-        send_signal_state_wo_new(sysfault.fuse,pdFALSE,handle);
-        ttprintf(" charging: ");
-        send_signal_state_new(sysfault.charge,pdFALSE,handle);
-        ttprintf("Sysfault watchdog: ");
-        send_signal_state_wo_new(sysfault.watchdog,pdFALSE,handle);
-        ttprintf(" eeprom: ");
-        send_signal_state_new(sysfault.eeprom,pdFALSE,handle);
-        ttprintf("Sysfault bus uvlo: ");
-        send_signal_state_wo_new(sysfault.bus_uv,pdFALSE,handle);
-        ttprintf(" feedback: ");
-        send_signal_state_new(sysfault.feedback,pdFALSE,handle);
-        ttprintf("Sysfault interlock: ");
-        send_signal_state_wo_new(sysfault.interlock,pdFALSE,handle);
-        ttprintf(" link: ");
-        send_signal_state_wo_new(sysfault.link_state,pdFALSE,handle);
-        ttprintf(" combined: ");
-        send_signal_state_new(system_fault_Read(),pdTRUE,handle);
-        ttprintf("Feedback errors: %4u\r\n", feedback_error_cnt);
-        ttprintf("Relay 1: ");
-        send_signal_state_wo_new(relay_read_bus(),pdFALSE,handle);
-        ttprintf(" Relay 2: ");
-        send_signal_state_wo_new(relay_read_charge_end(),pdFALSE,handle);
-        ttprintf(" Relay 3: ");
-        send_signal_state_wo_new(Relay3_Read(),pdFALSE,handle);
-        ttprintf(" Relay 4: ");
-        send_signal_state_new(Relay4_Read(),pdFALSE,handle);
-        ttprintf("Fan: ");
-        send_signal_state_wo_new(Fan_Read(),pdFALSE,handle);
-        ttprintf(" Bus status: ");
-        TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_CYAN);
-        switch(tt.n.bus_status.value){
-            case BUS_BATT_OV_FLT:
-                ttprintf("Overvoltage      ");
-            break;
-            case BUS_BATT_UV_FLT:
-                ttprintf("Undervoltage     ");
-            break;
-            case BUS_CHARGING:
-                ttprintf("Charging         ");
-            break;
-            case BUS_OFF:
-                ttprintf("Off              ");
-            break;
-            case BUS_READY:
-                ttprintf("Ready            ");
-            break;
-            case BUS_TEMP1_FAULT:
-                ttprintf("Temperature fault");
-            break;
-        }
-        ttprintf("\r\n");
-        TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
-        ttprintf("                                    \r");
-        ttprintf("Temp 1: %i.%i*C Temp 2: %i.%i*C\r\n", tt.n.temp1.value/10, tt.n.temp1.value%10, tt.n.temp2.value/10, tt.n.temp2.value%10);
-        ttprintf("                                    \r");
-        adc_sample_t* print_sample = tsk_analog_get_readable_buffer();
-        ttprintf("Vbus: %u mV Vbatt: %u mV\r\n", ADC_CountsTo_mVolts(print_sample->v_bus),ADC_CountsTo_mVolts(print_sample->v_batt));
-        ttprintf("                                    \r");
-        ttprintf("Ibus: %u mV Vdriver: %u mV\r\n\r\n", ADC_CountsTo_mVolts(print_sample->i_bus),tt.n.driver_v.value);
+	UNUSED_VARIABLE(argCount);
+	UNUSED_VARIABLE(args);
 
-    }while(Term_check_break(handle,250));
-    
-    TERM_sendVT100Code(handle, _VT100_RESET_ATTRIB, 0);
+	signal_mon_state_t *state = pvPortMalloc(sizeof(signal_mon_state_t));
+	if (state == NULL) {
+		ttprintf("Out of memory\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+	state->category = SIGNAL_MON_CAT_INPUTS;
 
-    return TERM_CMD_EXIT_SUCCESS;
+	TermProgram *prog = pvPortMalloc(sizeof(TermProgram));
+	if (prog == NULL) {
+		vPortFree(state);
+		ttprintf("Out of memory\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+
+	prog->inputHandler = signal_monitor_input;
+	prog->args = NULL;
+	prog->argCount = 0;
+	prog->userData = state;
+
+	TERM_sendVT100Code(handle, _VT100_RESET, 0);
+	TERM_sendVT100Code(handle, _VT100_CURSOR_POS1, 0);
+
+	if (xTaskCreate(signal_monitor_task, "signals", 300, handle, tskIDLE_PRIORITY + 1, &prog->task) == pdFALSE) {
+		vPortFree(state);
+		vPortFree(prog);
+		ttprintf("Failed to start monitor\r\n");
+		return TERM_CMD_EXIT_ERROR;
+	}
+
+	TERM_attachProgramm(handle, prog);
+	return TERM_CMD_EXIT_PROC_STARTED;
 }
 
 /**
@@ -1665,4 +1807,3 @@ uint8_t complete_parameter_name(TERMINAL_HANDLE * handle, void * parameters) {
     vPortFree(prefix);
     return handle->autocompleteBufferLength;
 }
-

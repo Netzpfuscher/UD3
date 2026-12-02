@@ -27,6 +27,7 @@
 #define MIN_ID_DEBUG 42   //!< Debug output
 #define MIN_ID_VMS 43     //!< Voice Music System data
 #define MIN_ID_OS_INFO 44 //!< Operating system info
+#define MIN_ID_SIGNALS 45 //!< Hardware signal metadata and states
 /** @} */
 
 /** @name Synthesizer Commands

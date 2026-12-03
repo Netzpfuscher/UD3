@@ -46,6 +46,9 @@
 #include "tasks/tsk_priority.h"
 #include "tasks/tsk_cli.h"
 #include "tsk_min.h"
+#include "tsk_min_signals.h"
+#include "tsk_min_telemetry.h"
+#include "tsk_min_vms.h"
 
 /* ------------------------------------------------------------------------ */
 /*
@@ -359,6 +362,7 @@ void recalc_telemetry_limits(){
     tt.n.dutycycle.max = configuration.max_tr_duty/10;
     tt.n.grid_i.max = configuration.grid_fuse ? configuration.grid_fuse : 100;
     tt.n.grid_scale.max = 1000;
+    min_telemetry_refresh_tt_ranges();
 }
 
 
@@ -436,6 +440,8 @@ void show_overlay_100ms(TERMINAL_HANDLE * handle){
     
     }else{
         for(uint32_t i = 0;i<N_TELE;i++){
+            /* The dedicated MIN telemetry stream carries all registered values. */
+            if(min_telemetry_stream_enabled()) break;
             if(tt.a[i].resend_time == TT_FAST){
                 if(tt.a[i].gauge!=TT_NO_TELEMETRY){
                     if(tt.a[i].high_res){
@@ -472,6 +478,8 @@ void show_overlay_100ms(TERMINAL_HANDLE * handle){
 void show_overlay_400ms(TERMINAL_HANDLE * handle) {
     if(portM->term_mode == PORT_TERM_TT){
         for(uint32_t i = 0;i<N_TELE;i++){
+            /* The dedicated MIN telemetry stream carries all registered values. */
+            if(min_telemetry_stream_enabled()) break;
             if(tt.a[i].resend_time == TT_SLOW){
                 if(tt.a[i].gauge!=TT_NO_TELEMETRY){
                     if(tt.a[i].high_res){
@@ -556,6 +564,7 @@ void tsk_overlay_TaskProc(void *pvParameters) {
 		/* `#START TASK_LOOP_CODE` */
         xSemaphoreTake(portM->term_block, portMAX_DELAY);
         min_signals_service();
+        min_telemetry_service();
         min_vms_readback_service();
         show_overlay_100ms(handle);
         if(cnt<3){

@@ -33,6 +33,9 @@
 #include <cytypes.h>
 
 #include "tsk_min.h"
+#include "tsk_min_signals.h"
+#include "tsk_min_telemetry.h"
+#include "tsk_min_vms.h"
 #include "tsk_sid.h"
 #include "tsk_midi.h"
 #include "tsk_cli.h"
@@ -51,11 +54,7 @@
 #include "TTerm.h"
 #include "cli_basic.h"
 
-#include "helper/nvm.h"
 #include "helper/buffer.h"
-#include "NoteMapper.h"
-#include "VMS.h"
-#include "VMSWrapper.h"
 
 xTaskHandle tsk_min_TaskHandle;
 uint8 tsk_min_initVar = 0u;
@@ -73,9 +72,6 @@ SemaphoreHandle_t min_Semaphore;
 #include "tsk_priority.h"
 
 #include "min_id.h"
-#include "telemetry.h"
-#include "tasks/tsk_analog.h"
-#include "helper/teslaterm.h"
 #include "stream_buffer.h" 
 #include "helper/printf.h" 
 
@@ -283,219 +279,6 @@ uint32_t uart_bytes_rx=0;
 uint32_t uart_bytes_tx=0;
 
 
-/* ── Hardware signal metadata and streaming ────────────────────────────── */
-#define SIGNAL_KIND_INPUT 0
-#define SIGNAL_KIND_OUTPUT 1
-#define SIGNAL_KIND_ANALOG 2
-
-#define SIGNAL_CMD_METADATA 1
-#define SIGNAL_CMD_STREAM 2
-#define SIGNAL_RSP_METADATA 0x80
-#define SIGNAL_RSP_METADATA_END 0x81
-#define SIGNAL_RSP_VALUES 0x82
-
-#define SIGNAL_STREAM_INTERVAL_MS 100U
-
-typedef struct {
-	uint8_t id;
-	uint8_t kind;
-	const char *name;
-	const char *unit;
-	int32_t min_value;
-	int32_t max_value;
-	int32_t divider;
-} hw_signal_meta_t;
-
-static const hw_signal_meta_t hw_signals[] = {
-	{0,  SIGNAL_KIND_INPUT,  "UVLO",             "",   0, 1, 1},
-	{1,  SIGNAL_KIND_INPUT,  "Clock failure",    "",   0, 1, 1},
-	{2,  SIGNAL_KIND_INPUT,  "Combined fault",   "",   0, 1, 1},
-	{3,  SIGNAL_KIND_INPUT,  "Fault UVLO",       "",   0, 1, 1},
-	{4,  SIGNAL_KIND_INPUT,  "Fault temp1",      "",   0, 1, 1},
-	{5,  SIGNAL_KIND_INPUT,  "Fault temp2",      "",   0, 1, 1},
-	{6,  SIGNAL_KIND_INPUT,  "Fuse",             "",   0, 1, 1},
-	{7,  SIGNAL_KIND_INPUT,  "Charging",         "",   0, 1, 1},
-	{8,  SIGNAL_KIND_INPUT,  "Watchdog",         "",   0, 1, 1},
-	{9,  SIGNAL_KIND_INPUT,  "EEPROM",           "",   0, 1, 1},
-	{10, SIGNAL_KIND_INPUT,  "Bus undervoltage", "",   0, 1, 1},
-	{11, SIGNAL_KIND_INPUT,  "Feedback fault",   "",   0, 1, 1},
-	{12, SIGNAL_KIND_INPUT,  "Interlock",        "",   0, 1, 1},
-	{13, SIGNAL_KIND_INPUT,  "Link",             "",   0, 1, 1},
-	{14, SIGNAL_KIND_ANALOG, "Feedback errors",  "err",0, 65535, 1},
-	{15, SIGNAL_KIND_OUTPUT, "Relay bus",        "",   0, 1, 1},
-	{16, SIGNAL_KIND_OUTPUT, "Relay charge",     "",   0, 1, 1},
-	{17, SIGNAL_KIND_OUTPUT, "Relay 3",          "",   0, 1, 1},
-	{18, SIGNAL_KIND_OUTPUT, "Relay 4",          "",   0, 1, 1},
-	{19, SIGNAL_KIND_OUTPUT, "Fan",              "",   0, 1, 1},
-	{20, SIGNAL_KIND_ANALOG, "Bus state",        "",   0, 7, 1},
-	{21, SIGNAL_KIND_ANALOG, "Temp 1",           "C",  -500, 1500, 10},
-	{22, SIGNAL_KIND_ANALOG, "Temp 2",           "C",  -500, 1500, 10},
-	{23, SIGNAL_KIND_ANALOG, "Bus voltage",      "V",  0, 1000, 1},
-	{24, SIGNAL_KIND_ANALOG, "Battery voltage",  "V",  0, 1000, 1},
-	{25, SIGNAL_KIND_ANALOG, "Battery current",  "A",  0, 1000, 10},
-	{26, SIGNAL_KIND_ANALOG, "Driver voltage",   "mV", 0, 30000, 1},
-	{27, SIGNAL_KIND_ANALOG, "Primary current",  "A",  0, 1000, 1},
-	{28, SIGNAL_KIND_ANALOG, "Average power",    "kW", 0, 1000, 1000},
-};
-
-#define HW_SIGNAL_COUNT (sizeof(hw_signals) / sizeof(hw_signals[0]))
-
-static uint8_t signal_meta_pending;
-static uint8_t signal_meta_index;
-static uint8_t signal_stream_enabled;
-static uint32_t signal_stream_next_ms;
-
-static void signal_write_i32(uint8_t *out, int32_t value) {
-	uint32_t v = (uint32_t)value;
-	out[0] = (uint8_t)v;
-	out[1] = (uint8_t)(v >> 8);
-	out[2] = (uint8_t)(v >> 16);
-	out[3] = (uint8_t)(v >> 24);
-}
-
-static int32_t signal_read_value(uint8_t id) {
-	switch (id) {
-		case 0: return UVLO_Read() ? 1 : 0;
-		case 1:
-#ifndef SIMULATOR
-			return (!(CY_GET_XTND_REG8((void CYFAR *)CYREG_FASTCLK_XMHZ_CSR) & 0x80u)) ? 1 : 0;
-#else
-			return 0;
-#endif
-		case 2: return system_fault_Read() ? 1 : 0;
-		case 3: return sysfault.uvlo ? 1 : 0;
-		case 4: return sysfault.temp1 ? 1 : 0;
-		case 5: return sysfault.temp2 ? 1 : 0;
-		case 6: return sysfault.fuse ? 1 : 0;
-		case 7: return sysfault.charge ? 1 : 0;
-		case 8: return sysfault.watchdog ? 1 : 0;
-		case 9: return sysfault.eeprom ? 1 : 0;
-		case 10: return sysfault.bus_uv ? 1 : 0;
-		case 11: return sysfault.feedback ? 1 : 0;
-		case 12: return sysfault.interlock ? 1 : 0;
-		case 13: return sysfault.link_state ? 1 : 0;
-		case 14: return (int32_t)feedback_error_cnt;
-		case 15: return relay_read_bus(0) ? 1 : 0;
-		case 16: return relay_read_charge_end(0) ? 1 : 0;
-		case 17: return Relay3_Read() ? 1 : 0;
-		case 18: return Relay4_Read() ? 1 : 0;
-		case 19: return Fan_Read() ? 1 : 0;
-		case 20: return tt.n.bus_status.value;
-		case 21: return tt.n.temp1.value;
-		case 22: return tt.n.temp2.value;
-		case 23: return tt.n.bus_v.value;
-		case 24: return tt.n.batt_v.value;
-		case 25: return tt.n.batt_i.value;
-		case 26: return tt.n.driver_v.value;
-		case 27: return tt.n.primary_i.value;
-		case 28: return tt.n.avg_power.value;
-		default: return 0;
-	}
-}
-
-static const TELE *signal_telemetry_source(uint8_t id) {
-	switch (id) {
-		case 20: return &tt.n.bus_status;
-		case 21: return &tt.n.temp1;
-		case 22: return &tt.n.temp2;
-		case 23: return &tt.n.bus_v;
-		case 24: return &tt.n.batt_v;
-		case 25: return &tt.n.batt_i;
-		case 26: return &tt.n.driver_v;
-		case 27: return &tt.n.primary_i;
-		case 28: return &tt.n.avg_power;
-		default: return NULL;
-	}
-}
-
-static const char *signal_unit_name(uint8_t unit) {
-	return unit <= TT_UNIT_mV ? units[unit] : "";
-}
-
-static void signal_send_metadata(void) {
-	/* Send a few entries per overlay service pass so a 100 ms task period
-	 * still returns the complete table promptly without filling the FIFO. */
-	for (uint8_t sent = 0; sent < 8 && signal_meta_index < HW_SIGNAL_COUNT; sent++) {
-		const hw_signal_meta_t *meta = &hw_signals[signal_meta_index];
-		const TELE *tele = signal_telemetry_source(meta->id);
-		const char *name = meta->name;
-		const char *unit = meta->unit;
-		int32_t min_value = meta->min_value;
-		int32_t max_value = meta->max_value;
-		int32_t divider = meta->divider;
-		if (tele != NULL) {
-			min_value = (int32_t)tele->min;
-			max_value = (int32_t)tele->max;
-			divider = tele->divider ? tele->divider : 1;
-			name = tele->name;
-			unit = signal_unit_name(tele->unit);
-		}
-		uint8_t payload[64];
-		uint8_t pos = 0;
-		payload[pos++] = SIGNAL_RSP_METADATA;
-		payload[pos++] = meta->id;
-		payload[pos++] = meta->kind;
-		signal_write_i32(&payload[pos], min_value); pos += 4;
-		signal_write_i32(&payload[pos], max_value); pos += 4;
-		signal_write_i32(&payload[pos], divider); pos += 4;
-		uint8_t name_len = (uint8_t)strlen(name);
-		if (name_len > 24) name_len = 24;
-		memcpy(&payload[pos], name, name_len);
-		pos += name_len;
-		payload[pos++] = 0;
-		uint8_t unit_len = (uint8_t)strlen(unit);
-		if (unit_len > 8) unit_len = 8;
-		memcpy(&payload[pos], unit, unit_len);
-		pos += unit_len;
-		payload[pos++] = 0;
-		if (pos > 255 || !min_queue(MIN_ID_SIGNALS, payload, pos, 0)) break;
-		signal_meta_index++;
-	}
-	if (signal_meta_index >= HW_SIGNAL_COUNT) {
-		uint8_t end[2] = {SIGNAL_RSP_METADATA_END, (uint8_t)HW_SIGNAL_COUNT};
-		if (min_queue(MIN_ID_SIGNALS, end, sizeof(end), 0)) {
-			signal_meta_pending = 0;
-		}
-	}
-}
-
-static void signal_send_values(void) {
-	uint8_t payload[2 + HW_SIGNAL_COUNT * 5];
-	uint8_t pos = 0;
-	payload[pos++] = SIGNAL_RSP_VALUES;
-	payload[pos++] = (uint8_t)HW_SIGNAL_COUNT;
-	for (uint8_t i = 0; i < HW_SIGNAL_COUNT; i++) {
-		payload[pos++] = hw_signals[i].id;
-		signal_write_i32(&payload[pos], signal_read_value(hw_signals[i].id));
-		pos += 4;
-	}
-	(void)min_queue(MIN_ID_SIGNALS, payload, pos, 0);
-}
-
-static void signal_process_command(uint8_t *payload, uint8_t len) {
-	if (len < 1) return;
-	if (payload[0] == SIGNAL_CMD_METADATA) {
-		signal_meta_pending = 1;
-		signal_meta_index = 0;
-	} else if (payload[0] == SIGNAL_CMD_STREAM && len >= 2) {
-		signal_stream_enabled = payload[1] ? 1 : 0;
-		signal_stream_next_ms = 0;
-	}
-}
-
-void min_signals_service(void) {
-	if (signal_meta_pending) {
-		signal_send_metadata();
-	}
-	if (signal_stream_enabled) {
-		uint32_t now = min_time_ms();
-		if (signal_stream_next_ms == 0 || (int32_t)(now - signal_stream_next_ms) >= 0) {
-			signal_send_values();
-			signal_stream_next_ms = now + SIGNAL_STREAM_INTERVAL_MS;
-		}
-	}
-}
-
 /* `#END` */
 /* ------------------------------------------------------------------------ */
 /*
@@ -516,32 +299,6 @@ typedef struct {
 	int32_t last;
 	int32_t samples[ITEMS];
 } average_buff;
-
-typedef struct {
-    uint32_t id;
-    VMS_Block_t block;
-} VMS_WIRE_DATA_t;
-
-typedef struct {
-    uint32_t id;
-    MAPTABLE_HEADER_t header;
-} MAP_HEADER_WIRE_DATA_t;
-
-typedef struct {
-    //uint8_t id;
-    MAPTABLE_ENTRY_t entry;
-} MAP_ENTRY_WIRE_DATA_t;
-
-/** In-progress VMS map upload (owned by the MIN task). */
-typedef struct {
-    MAP_HEADER_WIRE_DATA_t *map_header;
-    MAPTABLE_ENTRY_t *map_entries;
-    uint8_t n_map_entry;
-    uint16_t last_write_index;
-} min_vms_upload_t;
-
-static min_vms_upload_t vms_upload;
-
 
 average_buff sample = {0};
 
@@ -787,274 +544,6 @@ void min_event(uint8_t command, uint8_t *min_payload, uint8_t len_payload){
     }
 }
 
-#define VMS_WRT_BLOCK      1
-#define VMS_WRT_MAP_HEADER 2
-#define VMS_WRT_MAP_DATA   3
-#define VMS_WRT_FLUSH      4
-#define VMS_CMD_READBACK   0x10
-#define VMS_WIRE_SIZE (sizeof(VMS_WIRE_DATA_t))
-
-#define VMS_RB_BLOCKS 0
-#define VMS_RB_MAPS   1
-#define VMS_RB_FLUSH  2
-
-static uint8_t vms_readback_active;
-static uint8_t vms_readback_phase;
-static uint32_t vms_readback_block;
-static uint32_t vms_readback_block_count;
-static uint8_t *vms_readback_map;
-static uint8_t vms_readback_entry;
-static uint8_t vms_readback_header_sent;
-static uint32_t vms_readback_last_service_ms;
-
-#define VMS_RB_FRAMES_PER_SERVICE 4U
-#define VMS_RB_SERVICE_MIN_INTERVAL_MS 50U
-
-static void vms_readback_start(void) {
-	if (vms_upload.map_header != NULL) {
-		alarm_push(ALM_PRIO_WARN, "COM: VMS upload in progress", 0);
-		return;
-	}
-	vms_readback_block_count = nvm_get_blk_cnt((const VMS_Block_t *)NVM_blocks);
-	vms_readback_block = 1;
-	vms_readback_map = (uint8_t *)NVM_mapMem;
-	vms_readback_entry = 0;
-	vms_readback_header_sent = 0;
-	vms_readback_phase = vms_readback_block_count ? VMS_RB_BLOCKS : VMS_RB_MAPS;
-	vms_readback_last_service_ms = 0;
-	vms_readback_active = 1;
-}
-
-static uint8_t vms_readback_step(void) {
-	uint8_t packet[1 + sizeof(VMS_WIRE_DATA_t)];
-	uintptr_t map_end = (uintptr_t)NVM_mapMem + MAPMEM_SIZE;
-
-	if (vms_readback_phase == VMS_RB_BLOCKS) {
-		if (vms_readback_block > vms_readback_block_count) {
-			vms_readback_phase = VMS_RB_MAPS;
-			return 1;
-		}
-		VMS_WIRE_DATA_t wire;
-		memset(&wire, 0, sizeof(wire));
-		wire.id = vms_readback_block;
-		memcpy(&wire.block, &NVM_blocks[vms_readback_block], sizeof(VMS_Block_t));
-		packet[0] = VMS_WRT_BLOCK;
-		memcpy(&packet[1], &wire, sizeof(wire));
-		if (!min_queue(MIN_ID_VMS, packet, 1 + sizeof(wire), 0)) return 0;
-		vms_readback_block++;
-		return 1;
-	}
-
-	if (vms_readback_phase == VMS_RB_MAPS) {
-		MAPTABLE_HEADER_t *map = (MAPTABLE_HEADER_t *)vms_readback_map;
-		if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) > map_end ||
-		    map->listEntries == 0 || map->listEntries == 0xff) {
-			vms_readback_phase = VMS_RB_FLUSH;
-			return 1;
-		}
-		if (!vms_readback_header_sent) {
-			MAP_HEADER_WIRE_DATA_t wire;
-			memset(&wire, 0, sizeof(wire));
-			memcpy(&wire.header, map, sizeof(MAPTABLE_HEADER_t));
-			packet[0] = VMS_WRT_MAP_HEADER;
-			memcpy(&packet[1], &wire, sizeof(wire));
-			if (!min_queue(MIN_ID_VMS, packet, 1 + sizeof(wire), 0)) return 0;
-			vms_readback_header_sent = 1;
-			return 1;
-		}
-		if (vms_readback_entry < map->listEntries) {
-			if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) +
-			    (vms_readback_entry + 1) * sizeof(MAPTABLE_ENTRY_t) > map_end) {
-				vms_readback_phase = VMS_RB_FLUSH;
-				return 1;
-			}
-			packet[0] = VMS_WRT_MAP_DATA;
-			memcpy(&packet[1], MAPPER_ENTRY_FROM_HEADER(map, vms_readback_entry), sizeof(MAPTABLE_ENTRY_t));
-			if (!min_queue(MIN_ID_VMS, packet, 1 + sizeof(MAPTABLE_ENTRY_t), 0)) return 0;
-			vms_readback_entry++;
-			return 1;
-		}
-		vms_readback_map += sizeof(MAPTABLE_HEADER_t) +
-			((uint32_t)map->listEntries * sizeof(MAPTABLE_ENTRY_t));
-		vms_readback_entry = 0;
-		vms_readback_header_sent = 0;
-		return 1;
-	}
-
-	if (vms_readback_phase == VMS_RB_FLUSH) {
-		packet[0] = VMS_WRT_FLUSH;
-		if (min_queue(MIN_ID_VMS, packet, 1, 0)) {
-			vms_readback_active = 0;
-			return 1;
-		}
-	}
-	return 0;
-}
-
-void min_vms_readback_service(void) {
-	if (!vms_readback_active) return;
-	uint32_t now = min_time_ms();
-	if (vms_readback_last_service_ms != 0 &&
-	    (uint32_t)(now - vms_readback_last_service_ms) < VMS_RB_SERVICE_MIN_INTERVAL_MS) {
-		return;
-	}
-	vms_readback_last_service_ms = now;
-	for (uint8_t i = 0; i < VMS_RB_FRAMES_PER_SERVICE && vms_readback_active; i++) {
-		if (!vms_readback_step()) break;
-	}
-}
-
-/**
- * @brief Process VMS (Voice Memory System) data writes to EEPROM
- * @param min_payload Pointer to VMS command payload
- * @param len_payload Length of payload in bytes
- * 
- * Handles multi-packet VMS transfers:
- * - VMS_WRT_BLOCK: Write individual VMS audio blocks
- * - VMS_WRT_MAP_HEADER: Receive map table header, allocate buffers
- * - VMS_WRT_MAP_DATA: Accumulate map entries, write when complete
- * - VMS_WRT_FLUSH: Finalize EEPROM writes and cleanup buffers
- */
-static void min_vms_free_buffers(void){
-    if(vms_upload.map_entries != NULL){
-        vPortFree(vms_upload.map_entries);
-        vms_upload.map_entries = NULL;
-    }
-    if(vms_upload.map_header != NULL){
-        vPortFree(vms_upload.map_header);
-        vms_upload.map_header = NULL;
-    }
-    vms_upload.n_map_entry = 0;
-}
-
-static void min_vms_discard(void){
-    min_vms_free_buffers();
-    vms_upload.last_write_index = 0;
-    nvm_discard();
-}
-
-static void min_vms_finish(void){
-    vms_upload.last_write_index = 0;
-    if(!nvm_flush()){
-        alarm_push(ALM_PRIO_WARN, "COM: VMS flash flush failed", 0);
-    }
-    min_vms_free_buffers();
-}
-
-void min_vms(uint8_t *min_payload, uint8_t len_payload){
-    if(len_payload == 0) return;
-    
-    uint8_t packet_type = *min_payload;
-    min_payload++;
-    len_payload--;
-    
-    switch (packet_type){
-        case VMS_CMD_READBACK:
-            vms_readback_start();
-            break;
-        case VMS_WRT_BLOCK: {
-            if(len_payload < VMS_WIRE_SIZE || (len_payload % VMS_WIRE_SIZE) != 0){
-                alarm_push(ALM_PRIO_WARN, "COM: Malformed block write", len_payload);
-                return;
-            }
-            
-            //convert wire byte to vms stuff
-            VMS_WIRE_DATA_t * data = (VMS_WIRE_DATA_t *) min_payload;
-            if(data->id >= (BLOCKMEM_SIZE / sizeof(VMS_Block_t))){
-                alarm_push(ALM_PRIO_WARN, "COM: VMS block ID out of range", data->id);
-                return;
-            }
-            if(!nvm_write_buffer(MAPMEM_SIZE + (sizeof(VMS_Block_t) * (data->id)), (uint8_t*) &(data->block), sizeof(VMS_Block_t))){
-                alarm_push(ALM_PRIO_WARN, "COM: VMS block write failed", data->id);
-            }
-            
-            break;
-        }
-        case VMS_WRT_MAP_HEADER:
-            if(len_payload < sizeof(MAP_HEADER_WIRE_DATA_t)){
-                alarm_push(ALM_PRIO_WARN, "COM: Malformed map header", len_payload);
-                return;
-            }
-            
-            //A new header starts a new map: drop any incomplete previous upload.
-            min_vms_free_buffers();
-            vms_upload.map_header = pvPortMalloc(sizeof(MAP_HEADER_WIRE_DATA_t));
-            if(vms_upload.map_header == NULL){
-                alarm_push(ALM_PRIO_CRITICAL, "COM: VMS map header allocation failed", 0);
-                return;
-            }
-            memcpy(vms_upload.map_header, min_payload, sizeof(MAP_HEADER_WIRE_DATA_t));
-            
-            if (vms_upload.map_header->header.listEntries != 0) {
-                vms_upload.map_entries = pvPortMalloc(sizeof(MAPTABLE_ENTRY_t) * vms_upload.map_header->header.listEntries);
-                if(vms_upload.map_entries == NULL){
-                    vPortFree(vms_upload.map_header);
-                    vms_upload.map_header = NULL;
-                    alarm_push(ALM_PRIO_CRITICAL, "COM: VMS map allocation failed", 0);
-                    return;
-                }
-            } else {
-                if(((uint32_t)vms_upload.last_write_index + sizeof(MAPTABLE_HEADER_t)) <= MAPMEM_SIZE){
-                    if(!nvm_write_buffer(vms_upload.last_write_index, (uint8_t*)&(vms_upload.map_header->header), sizeof(MAPTABLE_HEADER_t))){
-                        alarm_push(ALM_PRIO_WARN, "COM: VMS map header write failed", vms_upload.last_write_index);
-                    }else{
-                        vms_upload.last_write_index += sizeof(MAPTABLE_HEADER_t);
-                    }
-                }else{
-                    alarm_push(ALM_PRIO_WARN, "COM: VMS map table full", vms_upload.last_write_index);
-                }
-                vPortFree(vms_upload.map_header);
-                vms_upload.map_header = NULL;
-            }
-            vms_upload.n_map_entry = 0;
-            break;
-        case VMS_WRT_MAP_DATA:
-            if(vms_upload.map_header != NULL && vms_upload.map_entries != NULL){
-                if(len_payload < sizeof(MAP_ENTRY_WIRE_DATA_t)){
-                    alarm_push(ALM_PRIO_WARN, "COM: Malformed map entry", len_payload);
-                    return;
-                }
-                if(vms_upload.n_map_entry >= vms_upload.map_header->header.listEntries){
-                    alarm_push(ALM_PRIO_WARN, "COM: Too many VMS map entries", vms_upload.n_map_entry);
-                    return;
-                }
-                
-                //copy the data 
-                MAP_ENTRY_WIRE_DATA_t * map_entry = (MAP_ENTRY_WIRE_DATA_t*) min_payload;
-                memcpy(&vms_upload.map_entries[vms_upload.n_map_entry], &(map_entry->entry), sizeof(MAPTABLE_ENTRY_t));
-                vms_upload.n_map_entry++;
-                
-                if(vms_upload.n_map_entry == vms_upload.map_header->header.listEntries){
-                    uint32_t map_size = sizeof(MAPTABLE_HEADER_t) + ((uint32_t)sizeof(MAPTABLE_ENTRY_t) * vms_upload.map_header->header.listEntries);
-                    if(((uint32_t)vms_upload.last_write_index + map_size) <= MAPMEM_SIZE){
-                        if(!nvm_write_buffer(vms_upload.last_write_index, (uint8_t*)&(vms_upload.map_header->header), sizeof(MAPTABLE_HEADER_t))){
-                            alarm_push(ALM_PRIO_WARN, "COM: VMS map header write failed", vms_upload.last_write_index);
-                        }else{
-                            vms_upload.last_write_index += sizeof(MAPTABLE_HEADER_t);
-                            if(!nvm_write_buffer(vms_upload.last_write_index, (uint8_t*)vms_upload.map_entries, map_size - sizeof(MAPTABLE_HEADER_t))){
-                                alarm_push(ALM_PRIO_WARN, "COM: VMS map data write failed", vms_upload.last_write_index);
-                            }else{
-                                vms_upload.last_write_index += map_size - sizeof(MAPTABLE_HEADER_t);
-                            }
-                        }
-                    }else{
-                        alarm_push(ALM_PRIO_WARN, "COM: VMS map table full", vms_upload.last_write_index);
-                    }
-                    
-                    min_vms_free_buffers();
-                }
-            }else{
-                alarm_push(ALM_PRIO_WARN, "COM: Malformed map write", len_payload);
-            }
-            break;
-        case VMS_WRT_FLUSH:
-            min_vms_finish();
-            break;
-        default:
-            break;
-    }
-}
-
 /**
  * @brief Main MIN protocol frame dispatcher
  * @param min_id MIN frame ID (channel 0-9, or protocol ID)
@@ -1130,9 +619,9 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
                     }
                 }
                 if(!any_connected){
-                    min_vms_discard();
-                    vms_readback_active = 0;
-                    signal_stream_enabled = 0;
+                    min_vms_session_reset();
+                    min_signals_session_reset();
+                    min_telemetry_session_reset();
                     /* The last CLI socket represents the host session. Close the
                      * MIN handshake with it so the next client must renegotiate. */
                     if(min_hs_is_established()){
@@ -1169,7 +658,10 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
             min_vms(min_payload, len_payload);
             return;
         case MIN_ID_SIGNALS:
-            signal_process_command(min_payload, len_payload);
+            min_signals_process_command(min_payload, len_payload);
+            return;
+        case MIN_ID_TELEMETRY:
+            min_telemetry_process_command(min_payload, len_payload);
             return;
         default:
             break; 
@@ -1399,7 +891,9 @@ void tsk_min_Start(void) {
 
 	/* `#END` */
     UART_Start();
-    
+
+    min_telemetry_init();
+
     min_Semaphore = xSemaphoreCreateBinary();
     
 	if (tsk_min_initVar != 1) {

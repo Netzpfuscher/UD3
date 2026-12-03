@@ -551,7 +551,9 @@ uint8_t callback_TTupdateFunction(parameter_entry * params, uint8_t index, TERMI
     configure_ZCD_to_PWM();
     
     system_fault_Control = sfflag;
-    
+
+    recalc_telemetry_limits();
+
     init_tt_if_enabled(handle);
 	return 1;
 }

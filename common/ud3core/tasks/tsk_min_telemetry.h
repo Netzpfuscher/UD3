@@ -17,6 +17,8 @@ typedef enum {
 	MIN_TELEMETRY_I16 = 4,
 	MIN_TELEMETRY_I32 = 5,
 	MIN_TELEMETRY_FLOAT = 6,
+	MIN_TELEMETRY_STRING = 7, //!< NUL-terminated UTF-8 string, fixed capacity
+	MIN_TELEMETRY_BUFFER = 8, //!< Raw byte buffer, fixed size
 } min_telemetry_type_t;
 
 /** One registered telemetry value; entries form a linked list. */
@@ -40,13 +42,16 @@ void min_telemetry_init(void);
  * @brief Register an additional telemetry value.
  *
  * Names and units must stay valid for the lifetime of the firmware. The value
- * pointer must point to a variable of the given type.
+ * pointer must point to a variable of the given type. For scalar types pass 0
+ * for size; for STRING/BUFFER pass the buffer capacity in bytes. A single
+ * value must fit in one telemetry frame (currently 180 bytes). Strings must be
+ * NUL-terminated within that capacity.
  *
- * @return The new entry, or NULL if the frame/ID limit was reached or memory
- *         allocation failed.
+ * @return The new entry, or NULL if the frame/ID/size limit was reached or
+ *         memory allocation failed.
  */
 min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_type_t type,
-	const char *unit, int32_t divider, const void *value);
+	const char *unit, int32_t divider, const void *value, uint16_t size);
 
 /** Handle a MIN_ID_TELEMETRY command frame. */
 void min_telemetry_process_command(uint8_t *payload, uint8_t len);

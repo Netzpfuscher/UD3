@@ -99,16 +99,32 @@ static uint8_t telemetry_copy_value(const min_telemetry_entry_t *entry, uint8_t 
 		/* The target is little-endian on both firmware and simulator; copy the
 		 * variable representation without requiring an aligned destination. */
 		memcpy(out, entry->value, entry->size);
+	} else if (entry->type == MIN_TELEMETRY_STRING) {
+		/* Send up to the first NUL and zero-pad the remaining capacity. */
+		const uint8_t *src = (const uint8_t *)entry->value;
+		uint8_t length = 0;
+		while (length < entry->size && src[length] != 0) length++;
+		memcpy(out, src, length);
+		memset(&out[length], 0, entry->size - length);
 	} else {
-		memset(out, 0, entry->size);
+		memcpy(out, entry->value, entry->size);
 	}
 	return entry->size;
 }
 
 min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_type_t type,
-	const char *unit, int32_t divider, const void *value) {
-	uint8_t size = telemetry_type_size(type);
-	if (size == 0 || telemetry_count >= 255) return NULL;
+	const char *unit, int32_t divider, const void *value, uint16_t size) {
+	if (telemetry_count >= 255) return NULL;
+	if (type <= MIN_TELEMETRY_FLOAT) {
+		uint8_t scalar_size = telemetry_type_size(type);
+		if (scalar_size == 0) return NULL;
+		if (size == 0) size = scalar_size;
+		if (size != scalar_size) return NULL;
+	} else if (type == MIN_TELEMETRY_STRING || type == MIN_TELEMETRY_BUFFER) {
+		if (size == 0 || size > TELEM_FRAME_MAX_DATA) return NULL;
+	} else {
+		return NULL;
+	}
 
 	uint8_t frame = telemetry_current_frame;
 	uint8_t offset = telemetry_current_offset;
@@ -127,7 +143,7 @@ min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_ty
 	entry->id = telemetry_count++;
 	entry->frame_id = frame;
 	entry->offset = offset;
-	entry->size = size;
+	entry->size = (uint8_t)size;
 	entry->type = type;
 	entry->name = name ? name : "";
 	entry->unit = unit ? unit : "";
@@ -170,7 +186,7 @@ void min_telemetry_init(void) {
 	for (uint8_t i = 0; i < N_TELE; i++) {
 		const TELE *item = &tt.a[i];
 		min_telemetry_register(item->name, MIN_TELEMETRY_I32, telemetry_unit_name(item->unit),
-			item->divider, &item->value);
+			item->divider, &item->value, 0);
 	}
 }
 

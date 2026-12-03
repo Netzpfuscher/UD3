@@ -38,7 +38,7 @@
 #include "min_id.h"
 #include "tasks/tsk_overlay.h"
 #include "helper/teslaterm.h"
-#include "nvm.h"
+#include "helper/nvm.h"
 
 #define APP_NAME        "synthmon"
 #define APP_DESCRIPTION "Synthesizer status monitor"

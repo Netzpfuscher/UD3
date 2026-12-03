@@ -208,7 +208,7 @@ void interrupter_setQCWBit(uint32_t bit){
  * Updates hardware with atomic interrupt disable during register writes.
  */
 void interrupter_oneshot(uint32_t pw, uint32_t vol) {
-    if(tsk_fault_is_fault() || configuration.ext_interrupter) return;
+    if(configuration.ext_interrupter) return;
     
     //calculate the required dac value from the pulses target volume
     uint32_t targetDacValue = 0;
@@ -234,7 +234,7 @@ void interrupter_oneshot(uint32_t pw, uint32_t vol) {
  */
 void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
     //is sysfault triggered, extInt enabled or this a qcw coil?
-    if(tsk_fault_is_fault() || configuration.ext_interrupter || configuration.is_qcw) return;
+    if(configuration.ext_interrupter || configuration.is_qcw) return;
     
     //is the interrupter already active?
     if(interrupter1_status_INPUTS & INT_STATUS_BUSY) return;

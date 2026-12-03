@@ -362,6 +362,7 @@ void recalc_telemetry_limits(){
     tt.n.dutycycle.max = configuration.max_tr_duty/10;
     tt.n.grid_i.max = configuration.grid_fuse ? configuration.grid_fuse : 100;
     tt.n.grid_scale.max = 1000;
+    min_telemetry_refresh_tt_ranges();
 }
 
 

@@ -48,6 +48,7 @@
 #define TELEM_RSP_METADATA 0x80
 #define TELEM_RSP_META_END 0x81
 #define TELEM_RSP_VALUES   0x82
+#define TELEM_RSP_RANGE    0x83
 
 #define TELEM_STREAM_INTERVAL_MS 100U
 /* Keep a margin below the MIN payload limit; the frame header uses two bytes. */
@@ -114,19 +115,10 @@ static uint8_t telemetry_copy_value(const min_telemetry_entry_t *entry, uint8_t 
 	return entry->size;
 }
 
-min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_type_t type,
-	const char *unit, int32_t divider, const void *value, uint16_t size) {
+static min_telemetry_entry_t *telemetry_register_entry(const char *name, min_telemetry_type_t type,
+	const char *unit, int32_t divider, int32_t min, int32_t max, const void *value, uint16_t size) {
 	if (telemetry_count >= 255) return NULL;
-	if (type <= MIN_TELEMETRY_FLOAT) {
-		uint8_t scalar_size = telemetry_type_size(type);
-		if (scalar_size == 0) return NULL;
-		if (size == 0) size = scalar_size;
-		if (size != scalar_size) return NULL;
-	} else if (type == MIN_TELEMETRY_STRING || type == MIN_TELEMETRY_BUFFER) {
-		if (size == 0 || size > TELEM_FRAME_MAX_DATA) return NULL;
-	} else {
-		return NULL;
-	}
+	if (size == 0 || size > TELEM_FRAME_MAX_DATA) return NULL;
 
 	uint8_t frame = telemetry_current_frame;
 	uint8_t offset = telemetry_current_offset;
@@ -150,6 +142,8 @@ min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_ty
 	entry->name = name ? name : "";
 	entry->unit = unit ? unit : "";
 	entry->divider = divider ? divider : 1;
+	entry->min = min;
+	entry->max = max;
 	entry->value = value;
 
 	if (telemetry_tail == NULL) {
@@ -164,6 +158,23 @@ min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_ty
 	telemetry_frame_lengths[frame] = telemetry_current_offset;
 	telemetry_frame_count = frame + 1;
 	return entry;
+}
+
+min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_type_t type,
+	const char *unit, int32_t divider, int32_t min, int32_t max, const void *value) {
+	uint8_t size = telemetry_type_size(type);
+	if (size == 0) return NULL;
+	return telemetry_register_entry(name, type, unit, divider, min, max, value, size);
+}
+
+min_telemetry_entry_t *min_telemetry_register_string(const char *name, const char *unit,
+	const char *value, uint16_t size) {
+	return telemetry_register_entry(name, MIN_TELEMETRY_STRING, unit, 1, 0, 0, value, size);
+}
+
+min_telemetry_entry_t *min_telemetry_register_buffer(const char *name, const char *unit,
+	const void *value, uint16_t size) {
+	return telemetry_register_entry(name, MIN_TELEMETRY_BUFFER, unit, 1, 0, 0, value, size);
 }
 
 static uint8_t telemetry_remove(min_telemetry_entry_t *entry) {
@@ -237,13 +248,39 @@ uint8_t min_telemetry_unregister(min_telemetry_entry_t *entry) {
 	return 1;
 }
 
+uint8_t min_telemetry_set_range(min_telemetry_entry_t *entry, int32_t min, int32_t max) {
+	if (entry == NULL || entry->type > MIN_TELEMETRY_FLOAT || (entry->min == min && entry->max == max)) {
+		return 0;
+	}
+	entry->min = min;
+	entry->max = max;
+	uint8_t packet[10];
+	packet[0] = TELEM_RSP_RANGE;
+	packet[1] = entry->id;
+	telemetry_write_i32(&packet[2], min);
+	telemetry_write_i32(&packet[6], max);
+	(void)min_queue(MIN_ID_TELEMETRY, packet, sizeof(packet), 0);
+	return 1;
+}
+
+void min_telemetry_refresh_tt_ranges(void) {
+	for (uint8_t i = 0; i < N_TELE; i++) {
+		for (min_telemetry_entry_t *entry = telemetry_head; entry != NULL; entry = entry->next) {
+			if (entry->name == tt.a[i].name || strcmp(entry->name, tt.a[i].name) == 0) {
+				min_telemetry_set_range(entry, (int32_t)tt.a[i].min, (int32_t)tt.a[i].max);
+				break;
+			}
+		}
+	}
+}
+
 void min_telemetry_init(void) {
 	if (telemetry_initialized) return;
 	telemetry_initialized = 1;
 	for (uint8_t i = 0; i < N_TELE; i++) {
 		const TELE *item = &tt.a[i];
 		min_telemetry_register(item->name, MIN_TELEMETRY_I32, telemetry_unit_name(item->unit),
-			item->divider, &item->value, 0);
+			item->divider, (int32_t)item->min, (int32_t)item->max, &item->value);
 	}
 }
 
@@ -272,6 +309,8 @@ static void telemetry_send_metadata(void) {
 		payload[pos++] = (uint8_t)entry->type;
 		payload[pos++] = entry->size;
 		telemetry_write_i32(&payload[pos], entry->divider); pos += 4;
+		telemetry_write_i32(&payload[pos], entry->min); pos += 4;
+		telemetry_write_i32(&payload[pos], entry->max); pos += 4;
 
 		uint8_t name_len = (uint8_t)strlen(entry->name);
 		if (name_len > TELEM_NAME_MAX) name_len = TELEM_NAME_MAX;

@@ -34,6 +34,7 @@
 
 #include "tsk_min.h"
 #include "tsk_min_signals.h"
+#include "tsk_min_telemetry.h"
 #include "tsk_min_vms.h"
 #include "tsk_sid.h"
 #include "tsk_midi.h"
@@ -620,6 +621,7 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
                 if(!any_connected){
                     min_vms_session_reset();
                     min_signals_session_reset();
+                    min_telemetry_session_reset();
                     /* The last CLI socket represents the host session. Close the
                      * MIN handshake with it so the next client must renegotiate. */
                     if(min_hs_is_established()){
@@ -657,6 +659,9 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
             return;
         case MIN_ID_SIGNALS:
             min_signals_process_command(min_payload, len_payload);
+            return;
+        case MIN_ID_TELEMETRY:
+            min_telemetry_process_command(min_payload, len_payload);
             return;
         default:
             break; 
@@ -886,7 +891,9 @@ void tsk_min_Start(void) {
 
 	/* `#END` */
     UART_Start();
-    
+
+    min_telemetry_init();
+
     min_Semaphore = xSemaphoreCreateBinary();
     
 	if (tsk_min_initVar != 1) {

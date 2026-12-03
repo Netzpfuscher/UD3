@@ -41,6 +41,7 @@ SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_hwGauge.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_midi.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_min.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_min_signals.c
+SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_min_telemetry.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_min_vms.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_overlay.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_sid.c

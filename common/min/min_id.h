@@ -28,6 +28,7 @@
 #define MIN_ID_VMS 43     //!< Voice Music System data
 #define MIN_ID_OS_INFO 44 //!< Operating system info
 #define MIN_ID_SIGNALS 45 //!< Hardware signal metadata and states
+#define MIN_ID_TELEMETRY 46 //!< Registered telemetry metadata and values
 /** @} */
 
 /** @name Synthesizer Commands

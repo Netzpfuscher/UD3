@@ -148,13 +148,29 @@ min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_ty
 	return entry;
 }
 
+static const char *telemetry_unit_name(uint8_t unit) {
+	switch (unit) {
+		case TT_UNIT_V: return "V";
+		case TT_UNIT_A: return "A";
+		case TT_UNIT_W: return "W";
+		case TT_UNIT_Hz: return "Hz";
+		/* UTF-8 degree sign; the wire format carries arbitrary UTF-8 strings. */
+		case TT_UNIT_C: return "\xC2\xB0" "C";
+		case TT_UNIT_kW: return "kW";
+		case TT_UNIT_RPM: return "RPM";
+		case TT_UNIT_PERCENT: return "%";
+		case TT_UNIT_mV: return "mV";
+		default: return "";
+	}
+}
+
 void min_telemetry_init(void) {
 	if (telemetry_initialized) return;
 	telemetry_initialized = 1;
 	for (uint8_t i = 0; i < N_TELE; i++) {
 		const TELE *item = &tt.a[i];
-		const char *unit = item->unit <= TT_UNIT_mV ? units[item->unit] : "";
-		min_telemetry_register(item->name, MIN_TELEMETRY_I32, unit, item->divider, &item->value);
+		min_telemetry_register(item->name, MIN_TELEMETRY_I32, telemetry_unit_name(item->unit),
+			item->divider, &item->value);
 	}
 }
 

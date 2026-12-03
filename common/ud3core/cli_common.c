@@ -63,6 +63,7 @@
 #include "qcw.h"
 #include "system.h"
 #include "SidFilter.h"
+#include "MidiProcessor.h"
 #include "TTerm.h"
 
 #include "helper/digipot.h"
@@ -93,6 +94,7 @@ uint8_t callback_OfftimeFunction(parameter_entry * params, uint8_t index, TERMIN
 uint8_t callback_i2tFunction(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle);
 /** @brief Callback for grid limiter parameters */
 uint8_t callback_GridFunction(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle);
+uint8_t callback_stereo(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle);
 /** @brief Callback for baudrate change */
 uint8_t callback_baudrateFunction(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle);
 /** @brief Callback for SPI speed change */
@@ -186,6 +188,11 @@ void init_config(){
     configuration.compressor_sustain = 44;
     configuration.compressor_release = 20;
     configuration.compressor_maxDutyOffset = 64;
+
+    // Every pan plays at full volume (the values the firmware had fixed before)
+    configuration.stereo_position = 64;
+    configuration.stereo_width = 127;
+    configuration.stereo_slope = 127;
     
     configuration.ntc_b = 3977;
     configuration.ntc_r25 = 10000;
@@ -342,6 +349,9 @@ parameter_entry confparam[] = {
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_sustain"    , configuration.compressor_sustain  , 0      ,255    ,0      ,NULL                    ,"Compressor Sustain Setting")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_release"    , configuration.compressor_release  , 0      ,255    ,0      ,NULL                    ,"Compressor Release Setting")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_dutyOffset" , configuration.compressor_maxDutyOffset  , 0      ,255    ,0      ,NULL              ,"Maximum Dutycycle offset before hard limit")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"stereo_pos"      , configuration.stereo_position , 0      ,127    ,0      ,callback_stereo             ,"Stereo position 0=left 64=centre 127=right")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"stereo_width"    , configuration.stereo_width    , 0      ,127    ,0      ,callback_stereo             ,"Pan steps around the position at full volume")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"stereo_slope"    , configuration.stereo_slope    , 1      ,127    ,0      ,callback_stereo             ,"Volume drop per pan step outside the width [of 127]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_fuse"       , configuration.grid_fuse       , 0      ,200    ,0      ,callback_GridFunction       ,"Grid fuse rating [A RMS], 0=disabled")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_voltage"    , configuration.grid_voltage    , 100    ,600    ,0      ,callback_GridFunction       ,"Nominal grid voltage [V RMS]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_phases"     , configuration.grid_phases     , 1      ,3      ,0      ,callback_GridFunction       ,"Grid phases (1 or 3)")
@@ -937,8 +947,7 @@ uint8_t CMD_udkill(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
         
         QCW_delete_timer();
         
-    	interrupter1_control_Control = 0;
-    	QCW_enable_Control = 0;
+    	interrupter_kill();
     	TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_GREEN);
     	ttprintf("Killbit set\r\n");
         alarm_push(ALM_PRIO_CRITICAL, "FAULT: Killbit set", ALM_NO_VALUE);
@@ -1806,4 +1815,12 @@ uint8_t complete_parameter_name(TERMINAL_HANDLE * handle, void * parameters) {
 
     vPortFree(prefix);
     return handle->autocompleteBufferLength;
+}
+
+/**
+ * @brief Stereo parameter callback: the new position, width and slope apply to all channels at once
+ */
+uint8_t callback_stereo(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle){
+    MidiProc_setStereoConfig(configuration.stereo_position, configuration.stereo_width, configuration.stereo_slope);
+    return pdPASS;
 }

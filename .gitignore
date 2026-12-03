@@ -57,3 +57,4 @@ simulator/eeprom.txt
 # Doxygen output #
 ##################
 docs/
+/simulator/tests/__pycache__

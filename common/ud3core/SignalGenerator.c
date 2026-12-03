@@ -175,7 +175,7 @@ uint32_t IsOkToPrint = 0;
  * High-priority ISR called at MIDI_ISR_Hz (8000 Hz) by hardware timer.
  * Handles:
  * - Global clock tick (for uptime tracking)
- * - QCW mode ramping (if QCW_enable_Control active)
+ * - QCW mode ramping (if INT_QCW_ACTIVE active)
  *
  * Execution time: ~10µs (clock_tick) or ~50µs (qcw_handle)
  *
@@ -183,7 +183,7 @@ uint32_t IsOkToPrint = 0;
  */
 CY_ISR(isr_synth) {   
     clock_tick();
-    if(QCW_enable_Control){
+    if(INT_QCW_ACTIVE){
         qcw_handle();
         return;
     }

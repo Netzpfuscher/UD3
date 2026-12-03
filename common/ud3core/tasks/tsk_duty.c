@@ -162,7 +162,7 @@ void grid_regulator_update(void){
     }
 
     /* QCW cannot be duty-scaled; stop the pulse if it is over the limit. */
-    if(QCW_enable_Control && grid_i_est > i_limit){
+    if(INT_QCW_ACTIVE && grid_i_est > i_limit){
         qcw_stop();
     }
 }

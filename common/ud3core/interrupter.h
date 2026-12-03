@@ -44,13 +44,17 @@
 /* Interrupter control register bit flags */
 
 /** @brief Kill all interrupter output (disable) */
+#define INT_STATUS_BUSY         0b0001
+#define INT_STATUS_EXTACTIVE    0b0010
+
+/** @brief Kill all interrupter output (disable) */
 #define INT_KILL_ALL    0b0000
 
 /** @brief Enable interrupter output */
-#define INT_ENA         0b0001
+#define INT_QCW_EN      0b0010
 
-/** @brief Auto-reload mode (continuous pulsing) */
-#define INT_AUTO_RELOAD 0b0010
+/** @brief Enable interrupter output */
+#define INT_TRIG        0b0010
 
 /** @brief Enable external interrupter input */
 #define INT_EXT_ENA     0b0100
@@ -77,6 +81,8 @@
 
 /** @brief Minimum volume value */
 #define MIN_VOL 0
+    
+#define INT_QCW_ACTIVE interrupter1_control_Control & INT_QCW_EN
 
 /**
  * @brief DMA mode selection for interrupter
@@ -132,9 +138,6 @@ extern uint16_t int1_prd;
 
 /** @brief Interrupter compare register value (simulator/debug access only) */
 extern uint16_t int1_cmp;
-
-/** @brief Interrupter DMA channel handle (simulator/debug access only) */
-extern uint8_t int1_dma_Chan;
 
 /* ============================================================================
  * Core Functions
@@ -283,6 +286,8 @@ uint8_t callback_PWFunction(parameter_entry * params, uint8_t index, TERMINAL_HA
  * Updates signal generator master volume.
  */
 uint8_t callback_VolFunction(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle);
+
+void interrupter_setQCWBit(uint32_t bit);
 
 /**
  * @brief Callback when modulation mode changes

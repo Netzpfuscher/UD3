@@ -208,7 +208,6 @@ void vWD_Timer_Callback(TimerHandle_t xTimer){
     }
     sysfault.watchdog = 1;
     interrupter1_control_Control = 0;
-	QCW_enable_Control = 0;
     interrupter_kill();
     tsk_midi_kill();
     xTimerReset(xTimer,0);

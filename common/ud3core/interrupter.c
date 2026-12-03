@@ -51,7 +51,6 @@
 #include <math.h>
 #include <stdlib.h>
 
-uint16_t int1_prd, int1_cmp;
 interrupter_params interrupter;
 
 /**
@@ -76,9 +75,6 @@ void interrupter_kill(void){
 void interrupter_unkill(void){
     sysfault.interlock=0;
 }
-
-/** @brief Interrupter DMA channel handle */
-uint8 int1_dma_Chan;
 
 /** @brief Number of transfer descriptors per channel */
 #define N_TD 4
@@ -129,41 +125,12 @@ void initialize_interrupter(void) {
     Comp_init();
     
     Opamp_2_Start();
-
-	//initialize the PWM generators for safe PW and PRD
-	int1_prd = 65000;   // An arbitrary large number to count down from
-	int1_cmp = 64999;
     
-	interrupter1_WritePeriod(int1_prd);
-	interrupter1_WriteCompare1(int1_cmp);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
-  	interrupter1_WriteCompare2(int1_prd);      // pwm2 will be false for one clock then true.  This creates the int1_fin signal.
+	interrupter1_WritePeriod(65000);
+	interrupter1_WriteCompare(64999);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
 
 	//Start up timers
 	interrupter1_Start();
-    
-	// Variable declarations for int1_dma.  This transfers int1_prd and int1_cmp to the interrupter1 component.
-	uint8_t int1_dma_TD[4];
-	int1_dma_Chan = int1_dma_DmaInitialize(int1_dma_BYTES_PER_BURST, int1_dma_REQUEST_PER_BURST,
-										   HI16(int1_dma_SRC_BASE), HI16(int1_dma_DST_BASE));
-    
-    for(int i=0; i<4; ++i){
-    	int1_dma_TD[i] = CyDmaTdAllocate();
-        if(int1_dma_TD[i] == DMA_INVALID_TD)
-            critical_error("CyDmaTdAllocate failure INT", i);
-    }
-    
-	CyDmaTdSetConfiguration(int1_dma_TD[0], 2, int1_dma_TD[1], int1_dma__TD_TERMOUT_EN | TD_AUTO_EXEC_NEXT);
-	CyDmaTdSetConfiguration(int1_dma_TD[1], 2, int1_dma_TD[2], int1_dma__TD_TERMOUT_EN | TD_AUTO_EXEC_NEXT);
-	CyDmaTdSetConfiguration(int1_dma_TD[2], 2, int1_dma_TD[3], int1_dma__TD_TERMOUT_EN | TD_AUTO_EXEC_NEXT);
-	CyDmaTdSetConfiguration(int1_dma_TD[3], 2, int1_dma_TD[0], int1_dma__TD_TERMOUT_EN);
-    
-	CyDmaTdSetAddress(int1_dma_TD[0], LO16((uint32)&int1_prd), LO16((uint32)interrupter1_PERIOD_LSB_PTR));
-	CyDmaTdSetAddress(int1_dma_TD[1], LO16((uint32)&int1_cmp), LO16((uint32)interrupter1_COMPARE1_LSB_PTR));
-	CyDmaTdSetAddress(int1_dma_TD[2], LO16((uint32)&int1_prd), LO16((uint32)interrupter1_COMPARE2_LSB_PTR));
-	CyDmaTdSetAddress(int1_dma_TD[3], LO16((uint32)&int1_prd), LO16((uint32)interrupter1_COUNTER_LSB_PTR));
-	CyDmaChSetInitialTd(int1_dma_Chan, int1_dma_TD[0]);
-    
-    CyDmaChEnable(int1_dma_Chan, 1);
     
     configure_interrupter();
 }
@@ -178,14 +145,10 @@ void initialize_interrupter(void) {
 void interrupter_init_safe(){
         // Safe defaults in case anything fails.
     interrupter_kill();
-   
-  	int1_prd = 65000;
-	int1_cmp = 64999;
 
   	//initialize the PWM generators for safe PW and PRD
-	interrupter1_WritePeriod(int1_prd);
-	interrupter1_WriteCompare1(int1_cmp);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
-  	interrupter1_WriteCompare2(int1_prd);      // pwm2 will be false for one clock then true
+	interrupter1_WritePeriod(65000);
+	interrupter1_WriteCompare(64999);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
   
 }
 
@@ -213,6 +176,27 @@ void configure_interrupter()
     interrupter.mode = INTR_MODE_OFF;
 }
 
+inline uint32_t interrupter_isQCWActive(){
+    return interrupter1_control_Control & INT_QCW_EN;
+}
+
+void interrupter_setQCWBit(uint32_t bit){
+    //are we switching on or off?
+    if(bit){
+        //is this actually a qcw coil?
+        if(configuration.is_qcw){
+            //yep => safe to enable
+	        interrupter1_control_Control = INT_QCW_EN;
+        }else{
+            //tell RTOS in debug mode that something is wrong (QCW enable called without a qcw coil)
+            configASSERT(0);
+            return;
+        }
+    }else{
+	    interrupter1_control_Control = INT_KILL_ALL;
+    }
+}
+
 /**
  * @brief Fire a single pulse with specified parameters (scaled volume)
  * @param pw Pulse width in microseconds
@@ -226,28 +210,17 @@ void configure_interrupter()
 void interrupter_oneshot(uint32_t pw, uint32_t vol) {
     if(tsk_fault_is_fault() || configuration.ext_interrupter) return;
     
+    //calculate the required dac value from the pulses target volume
+    uint32_t targetDacValue = 0;
 	if (vol < MAX_VOL) {
-		ct1_dac_val[0] = params.min_tr_cl_dac_val + ((vol * params.diff_tr_cl_dac_val) >> 15);
-        if(ct1_dac_val[0] > params.max_tr_cl_dac_val) ct1_dac_val[0] = params.max_tr_cl_dac_val;
+		targetDacValue = params.min_tr_cl_dac_val + ((vol * params.diff_tr_cl_dac_val) >> 15);
+        if(targetDacValue > params.max_tr_cl_dac_val) targetDacValue = params.max_tr_cl_dac_val;
 	} else {
-		ct1_dac_val[0] = params.max_tr_cl_dac_val;
+		targetDacValue = params.max_tr_cl_dac_val;
 	}
-	if (pw > configuration.max_tr_pw) {
-		pw = configuration.max_tr_pw;
-	}
-	uint16_t prd = param.offtime + pw;
-	/* Update Interrupter PWMs with new period/pw */
-	CyGlobalIntDisable;
-	int1_prd = prd - 3;
-	int1_cmp = prd - pw - 3;
-	interrupter1_control_Control = INT_ENA;
-	interrupter1_control_Control = INT_KILL_ALL;
-    CyGlobalIntEnable;
-
-#ifdef SIMULATOR
-	//Feed the simulated CT1 peak detector so autotune sees a pulse response.
-	sim_hw_oneshot(pw, ct1_dac_val[0]);
-#endif
+    
+    //trigger the pulse
+    interrupter_oneshotRaw(pw, targetDacValue);
 }
 
 /**
@@ -260,18 +233,18 @@ void interrupter_oneshot(uint32_t pw, uint32_t vol) {
  * Returns immediately if fault exists or external interrupter is active.
  */
 void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
-    //is sysfault triggered?
-    if(tsk_fault_is_fault() || configuration.ext_interrupter) return;
+    //is sysfault triggered, extInt enabled or this a qcw coil?
+    if(tsk_fault_is_fault() || configuration.ext_interrupter || configuration.is_qcw) return;
     
-    //is the output already on?
-    //TODO add this check either in hardware or software
+    //is the interrupter already active?
+    if(interrupter1_status_INPUTS & INT_STATUS_BUSY) return;
         
     //is the set current still valid?
 	if (dacValue_counts > params.max_tr_cl_dac_val) {
 		dacValue_counts = params.max_tr_cl_dac_val;
 	}
     
-    //update dac value
+    //update dac valuey
     ct1_dac_val[0] = dacValue_counts;
     
     //is the period still valid?
@@ -285,13 +258,19 @@ void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
 	CyGlobalIntDisable;
     
     //update int timer value
-	int1_prd = prd - 3;
-	int1_cmp = prd - pw_us - 3;
+	interrupter1_WritePeriod(prd - 3);
+	interrupter1_WriteCompare(prd - pw_us - 3);
     
     //trigger pulse
-	interrupter1_control_Control = INT_ENA;
+	interrupter1_control_Control = INT_TRIG;
 	interrupter1_control_Control = INT_KILL_ALL;
+    
     CyGlobalIntEnable;
+    
+#ifdef SIMULATOR
+	//Feed the simulated CT1 peak detector so autotune sees a pulse response.
+	sim_hw_oneshot(pw, ct1_dac_val[0]);
+#endif
 }
 
 /**
@@ -314,8 +293,8 @@ void interrupter_update_ext() {
     
 	/* Update Interrupter PWMs with new period/pw */
 	CyGlobalIntDisable;
-	int1_prd = prd - 3;
-	int1_cmp = prd - pw - 3;
+	interrupter1_WritePeriod(prd - 3);
+	interrupter1_WriteCompare(prd - pw - 3);
     
     switch(configuration.ext_interrupter){
         case 0:

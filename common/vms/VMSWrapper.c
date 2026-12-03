@@ -92,7 +92,10 @@ void VMSW_stopNote(uint32_t output, uint32_t note, uint32_t channel){
 
 void VMSW_startNote(uint32_t output, uint32_t startBlockID, uint32_t sourceNote, uint32_t sourceChannel, uint32_t targetOnTime, uint32_t targetVolume, uint32_t targetFrequency, uint32_t flags, uint32_t baseVolume, uint32_t baseVelocity){
     //would the note even be on after this? If not just go back without doing anything
-    if(targetFrequency == 0 || targetVolume == 0) return;
+    // TEST (stereo): a note whose volume is 0 only because it is panned away from this coil still starts, silently, and
+    // comes up when the pan moves towards the coil (VMSW_volumeChangeHandler). baseVolume is the map's volume before the
+    // channel modifiers
+    if(targetFrequency == 0 || baseVolume == 0) return;
     
     //we also need to make sure the target frequency is not too high. VMS can only scale frequencies up to 13.7kHz. We will limit at 10kHz just to be sure
     if(targetFrequency > 100000) return;

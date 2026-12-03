@@ -20,6 +20,7 @@
 #include "VMSWrapper.h"
 #include "MidiFilter.h"
 #include "NoteMapper.h"
+#include "cli_common.h"
 
 #define MIDIPROC_CH_CURR_RPN(CHANNEL) (((channelDescriptors[CHANNEL].parameters[MIDI_CC_RPN_MSB] << 8) & 0xff00) | (channelDescriptors[CHANNEL].parameters[MIDI_CC_RPN_LSB] & 0xff))
 #define MIDIPROC_CH_CURR_DATA(CHANNEL) (((channelDescriptors[CHANNEL].parameters[MIDI_CC_DATA_COARSE] << 8) & 0xff00) | (channelDescriptors[CHANNEL].parameters[MIDI_CC_DATA_FINE] & 0xff))
@@ -91,8 +92,9 @@ static void resetChannelData(uint32_t channel){
     channelDescriptors[channel].bendRangeRaw = 0;
     channelDescriptors[channel].bendRange = 2.0;
 
-    channelDescriptors[channel].stereoVolume = MIDI_VOLUME_MAX;
-    //TODO: MidiProcessor_recalculateStereoVolume();
+    // Pan starts in the centre (the MIDI default), not hard left
+    channelDescriptors[channel].parameters[MIDI_CC_PAN] = 64;
+    MidiProcessor_updateStereoVolume(channel);
 
     //channelDescriptors[channel].programm = 0; 
 }
@@ -119,7 +121,9 @@ void MidiProcessor_processCmd(uint32_t cable, uint32_t channel, uint32_t cmd, ui
         
     }else if(cmd == MIDI_CMD_NOTE_ON){
         
-        if(param2 > 0 && channelDescriptors[channel].parameters[MIDI_CC_VOLUME] > 0  && channelDescriptors[channel].stereoVolume > 0 ){  //is the note volume > 0?
+        // A note panned away from this coil (stereoVolume 0) still starts, silently: it comes up when the pan moves
+        // towards the coil (Mapper_volumeChangeHandler). It takes a voice while silent
+        if(param2 > 0 && channelDescriptors[channel].parameters[MIDI_CC_VOLUME] > 0){  //is the note volume > 0?
             //yes, send noteOn event to the mapper
             for(uint32_t i = 0; i < SIGGEN_OUTPUTCOUNT; i++){
                 MidiFilter_eventHandler(filters[i], MIDI_EVT_NOTEON, channel, param1, param2, channelDescriptors[channel].programm);
@@ -182,28 +186,27 @@ void MidiProcessor_processCmd(uint32_t cable, uint32_t channel, uint32_t cmd, ui
 }
 
 static void MidiProcessor_updateStereoVolume(uint32_t channel){
-    channelDescriptors[channel].stereoVolume = MIDI_VOLUME_MAX;
-    
-    //TODO... we still don't have NVM storage of config parameters
-    uint8_t stereoPosition = 64;
-    uint8_t stereoWidth = 127;
-    uint8_t stereoSlope = 255;
-    
-    int16_t sp = channelDescriptors[channel].parameters[MIDI_CC_PAN];
-    int16_t rsStart = (stereoPosition - stereoWidth - MIDI_VOLUME_MAX/stereoSlope);
-    int16_t fsEnd = (stereoPosition + stereoWidth + MIDI_VOLUME_MAX/stereoSlope);
-    
-    
-    if(sp < rsStart){                                                   //span before volume > 0
-        channelDescriptors[channel].stereoVolume = 0;
-    }else if(sp > rsStart && sp < (stereoPosition - stereoWidth)){      //rising slope
-        channelDescriptors[channel].stereoVolume = (sp - rsStart) * stereoSlope;
-    }else if(sp < (stereoPosition + stereoWidth) && sp > (stereoPosition - stereoWidth)){   //span of 0xff
-        channelDescriptors[channel].stereoVolume = MIDI_VOLUME_MAX;
-    }else if(sp < fsEnd && sp > (stereoPosition - stereoWidth)){        //falling slope
-        channelDescriptors[channel].stereoVolume = MIDI_VOLUME_MAX - (sp - stereoPosition - stereoWidth) * stereoSlope;
-    }else if(sp > fsEnd){                                               //span after the volume curve
-        channelDescriptors[channel].stereoVolume = 0;
+    // Full volume within +-width of the coil's position, then falling by slope (of 127) per pan step
+    int32_t distance = (int32_t) channelDescriptors[channel].parameters[MIDI_CC_PAN] - configuration.stereo_position;
+    if(distance < 0) distance = -distance;
+    int32_t slope = configuration.stereo_slope > 0 ? configuration.stereo_slope : 1;
+    int32_t volume = MIDI_VOLUME_MAX;
+    if(distance > configuration.stereo_width){
+        volume = MIDI_VOLUME_MAX - (distance - configuration.stereo_width) * slope;
+        if(volume < 0) volume = 0;
+    }
+    channelDescriptors[channel].stereoVolume = volume;
+}
+
+void MidiProc_setStereoConfig(uint32_t stereoPosition, uint32_t stereoWidth, uint32_t stereoSlope){
+    configuration.stereo_position = stereoPosition;
+    configuration.stereo_width = stereoWidth;
+    configuration.stereo_slope = stereoSlope;
+    // Before MidiProcessor_init (parameters loaded from the EEPROM): applied when the channels are set up.
+    // Notes that already play keep their volume, the next ones (and the next pan change) use the new values
+    if(channelDescriptors == NULL) return;
+    for(uint32_t i = 0; i < MIDI_CHANNELCOUNT; i++){
+        MidiProcessor_updateStereoVolume(i);
     }
 }
 

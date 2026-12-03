@@ -72,7 +72,7 @@ void qcw_handle(){
     }
     if(ramp.index >= ramp.stop_index){
         qcw_modulate(0);
-        QCW_enable_Control = 0;
+        interrupter_setQCWBit(0);
         params.pwmb_psb_val = 0;
         ramp.index = 0;
     }else{
@@ -169,7 +169,7 @@ void qcw_regenerate_ramp(){
  */
 void qcw_cmd_midi_pulse(int32_t volume, int32_t frequencyTenths){
     param.qcw_freq = frequencyTenths;
-    if(!QCW_enable_Control){
+    if(!INT_QCW_ACTIVE){
         ramp.changed = pdTRUE;  
         qcw_regenerate_ramp();
         qcw_start();
@@ -268,7 +268,7 @@ void qcw_start(){
 	//the next stuff is time sensitive, so disable interrupts to avoid glitches
 	CyGlobalIntDisable;
 	//now enable the QCW interrupter
-	QCW_enable_Control = 1;
+	interrupter_setQCWBit(1);
 	params.pwmb_psb_val = params.pwm_top - params.pwmb_start_psb_val;
 	CyGlobalIntEnable;
 }
@@ -304,7 +304,7 @@ void qcw_modulate(uint16_t val){
  * Safe to call at any time (even if no pulse is active).
  */
 void qcw_stop(){
-    QCW_enable_Control = 0;
+    interrupter_setQCWBit(0);
     params.pwmb_psb_val = 0;
 }
 
@@ -324,7 +324,7 @@ void qcw_stop(){
  */
 uint8_t callback_rampFunction(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle){
     ramp.changed = pdTRUE;
-    if(!QCW_enable_Control){
+    if(!INT_QCW_ACTIVE){
         qcw_regenerate_ramp();
     }
     

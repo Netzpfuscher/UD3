@@ -212,6 +212,10 @@ struct config_struct{
     uint8_t compressor_sustain; /**< Duty compressor sustain setting */
     uint8_t compressor_release; /**< Duty compressor release setting */
     uint8_t compressor_maxDutyOffset; /**< Max duty offset before hard limit */
+
+    uint8_t stereo_position; /**< Stereo position of the coil (MIDI pan 0=left 64=centre 127=right) */
+    uint8_t stereo_width; /**< Pan steps around the position that play at full volume */
+    uint8_t stereo_slope; /**< Volume drop per pan step outside the width (of 127) */
     
     float drive_factor; /**< Drive voltage measurement calibration factor */
 

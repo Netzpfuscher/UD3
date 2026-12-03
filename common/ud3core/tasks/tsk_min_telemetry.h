@@ -53,6 +53,18 @@ void min_telemetry_init(void);
 min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_type_t type,
 	const char *unit, int32_t divider, const void *value, uint16_t size);
 
+/**
+ * @brief Queue removal of a telemetry entry.
+ *
+ * The overlay service performs the removal, rebuilds the ID/frame/offset
+ * layout, sends fresh metadata, and restarts streaming if it was active.
+ * The pointer stays owned by the telemetry module until the service runs.
+ * Only one removal can be queued at a time.
+ *
+ * @return 1 if queued, 0 if the entry is invalid or another removal is queued.
+ */
+uint8_t min_telemetry_unregister(min_telemetry_entry_t *entry);
+
 /** Handle a MIN_ID_TELEMETRY command frame. */
 void min_telemetry_process_command(uint8_t *payload, uint8_t len);
 

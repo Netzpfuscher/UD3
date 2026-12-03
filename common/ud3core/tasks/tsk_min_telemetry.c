@@ -66,8 +66,10 @@ static uint8_t telemetry_frame_lengths[256];
 static uint8_t telemetry_meta_pending;
 static uint8_t telemetry_meta_index;
 static uint8_t telemetry_stream_enabled;
+static uint8_t telemetry_restart_after_metadata;
 static uint32_t telemetry_next_stream_ms;
 static uint8_t telemetry_initialized;
+static min_telemetry_entry_t *telemetry_pending_unregister;
 
 static uint8_t telemetry_type_size(min_telemetry_type_t type) {
 	switch (type) {
@@ -164,6 +166,49 @@ min_telemetry_entry_t *min_telemetry_register(const char *name, min_telemetry_ty
 	return entry;
 }
 
+static uint8_t telemetry_remove(min_telemetry_entry_t *entry) {
+	min_telemetry_entry_t *previous = NULL;
+	min_telemetry_entry_t *current = telemetry_head;
+	while (current != NULL && current != entry) {
+		previous = current;
+		current = current->next;
+	}
+	if (current == NULL) return 0;
+
+	if (previous == NULL) {
+		telemetry_head = current->next;
+	} else {
+		previous->next = current->next;
+	}
+	if (telemetry_tail == current) {
+		telemetry_tail = previous;
+	}
+	vPortFree(current);
+	return 1;
+}
+
+static void telemetry_relayout(void) {
+	uint8_t frame = 0;
+	uint8_t offset = 0;
+	uint8_t count = 0;
+	memset(telemetry_frame_lengths, 0, sizeof(telemetry_frame_lengths));
+	for (min_telemetry_entry_t *entry = telemetry_head; entry != NULL; entry = entry->next) {
+		if ((uint16_t)offset + entry->size > TELEM_FRAME_MAX_DATA) {
+			frame++;
+			offset = 0;
+		}
+		entry->id = count++;
+		entry->frame_id = frame;
+		entry->offset = offset;
+		offset += entry->size;
+		telemetry_frame_lengths[frame] = offset;
+	}
+	telemetry_count = count;
+	telemetry_current_frame = frame;
+	telemetry_current_offset = offset;
+	telemetry_frame_count = count ? frame + 1 : 0;
+}
+
 static const char *telemetry_unit_name(uint8_t unit) {
 	switch (unit) {
 		case TT_UNIT_V: return "V";
@@ -178,6 +223,18 @@ static const char *telemetry_unit_name(uint8_t unit) {
 		case TT_UNIT_mV: return "mV";
 		default: return "";
 	}
+}
+
+uint8_t min_telemetry_unregister(min_telemetry_entry_t *entry) {
+	if (entry == NULL || telemetry_pending_unregister != NULL) return 0;
+	taskENTER_CRITICAL();
+	if (telemetry_pending_unregister != NULL) {
+		taskEXIT_CRITICAL();
+		return 0;
+	}
+	telemetry_pending_unregister = entry;
+	taskEXIT_CRITICAL();
+	return 1;
 }
 
 void min_telemetry_init(void) {
@@ -234,6 +291,11 @@ static void telemetry_send_metadata(void) {
 		uint8_t end[3] = {TELEM_RSP_META_END, telemetry_count, telemetry_frame_count};
 		if (min_queue(MIN_ID_TELEMETRY, end, sizeof(end), 0)) {
 			telemetry_meta_pending = 0;
+			if (telemetry_restart_after_metadata) {
+				telemetry_restart_after_metadata = 0;
+				telemetry_stream_enabled = 1;
+				telemetry_next_stream_ms = 0;
+			}
 		}
 	}
 }
@@ -268,6 +330,21 @@ void min_telemetry_process_command(uint8_t *payload, uint8_t len) {
 }
 
 void min_telemetry_service(void) {
+	if (telemetry_pending_unregister != NULL) {
+		min_telemetry_entry_t *entry = telemetry_pending_unregister;
+		telemetry_pending_unregister = NULL;
+		uint8_t was_streaming = telemetry_stream_enabled;
+		telemetry_stream_enabled = 0;
+		telemetry_next_stream_ms = 0;
+		if (telemetry_remove(entry)) {
+			telemetry_relayout();
+			telemetry_meta_index = 0;
+			telemetry_meta_pending = 1;
+			telemetry_restart_after_metadata = was_streaming;
+		} else {
+			telemetry_stream_enabled = was_streaming;
+		}
+	}
 	if (telemetry_meta_pending) {
 		telemetry_send_metadata();
 	}
@@ -285,6 +362,8 @@ void min_telemetry_session_reset(void) {
 	telemetry_meta_pending = 0;
 	telemetry_meta_index = 0;
 	telemetry_next_stream_ms = 0;
+	telemetry_restart_after_metadata = 0;
+	telemetry_pending_unregister = NULL;
 }
 
 uint8_t min_telemetry_stream_enabled(void) {

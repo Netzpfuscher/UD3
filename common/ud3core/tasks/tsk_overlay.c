@@ -46,6 +46,8 @@
 #include "tasks/tsk_priority.h"
 #include "tasks/tsk_cli.h"
 #include "tsk_min.h"
+#include "tsk_min_signals.h"
+#include "tsk_min_vms.h"
 
 /* ------------------------------------------------------------------------ */
 /*

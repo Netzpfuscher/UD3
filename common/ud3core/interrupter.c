@@ -53,6 +53,10 @@
 
 interrupter_params interrupter;
 
+static uint32_t interrupter_calcTimer(uint32_t pw_us, uint32_t offtime_us, uint16_t *period, uint16_t *compare);
+static uint32_t interrupter_checkTimer(uint16_t period, uint16_t compare);
+static void interrupter_skipPulse(uint32_t reason);
+
 /**
  * @brief Emergency stop - disable all interrupter output
  *
@@ -233,44 +237,126 @@ void interrupter_oneshot(uint32_t pw, uint32_t vol) {
  * Returns immediately if fault exists or external interrupter is active.
  */
 void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
-    //is sysfault triggered, extInt enabled or this a qcw coil?
-    if(configuration.ext_interrupter || configuration.is_qcw) return;
-    
-    //is the interrupter already active?
-    if(interrupter1_status_INPUTS & INT_STATUS_BUSY) return;
-        
-    //is the set current still valid?
+	//is sysfault triggered, extInt enabled or this a qcw coil?
+	if (configuration.ext_interrupter || configuration.is_qcw) return;
+
+	//is the set current still valid?
 	if (dacValue_counts > params.max_tr_cl_dac_val) {
 		dacValue_counts = params.max_tr_cl_dac_val;
 	}
-    
-    //update dac valuey
-    ct1_dac_val[0] = dacValue_counts;
-    
-    //is the period still valid?
+
+	//is the period still valid?
 	if (pw_us > configuration.max_tr_pw) {
 		pw_us = configuration.max_tr_pw;
 	}
-    
-    //compute period and compare register values
-	uint16_t prd = param.offtime + pw_us;
-    
+
+	//compute period and compare register values, without wrapping around
+	uint16_t period;
+	uint16_t compare;
+	if (!interrupter_calcTimer(pw_us, param.offtime, &period, &compare)) {
+		interrupter_skipPulse(INT_SKIP_RANGE);
+		return;
+	}
+
 	CyGlobalIntDisable;
-    
-    //update int timer value
-	interrupter1_WritePeriod(prd - 3);
-	interrupter1_WriteCompare(prd - pw_us - 3);
-    
-    //trigger pulse
+
+	//is the interrupter already active? Checked with interrupts off: a pulse started from the pulse ISR between a
+	//check and the register writes below would get its compare value changed while it runs, and be triggered again
+	if (interrupter1_status_Read() & INT_STATUS_BUSY) {
+		CyGlobalIntEnable;
+		return;
+	}
+
+	//update dac value
+	ct1_dac_val[0] = dacValue_counts;
+
+	//update int timer value
+	interrupter1_WritePeriod(period);
+	interrupter1_WriteCompare(compare);
+
+	//last check before the trigger: the on time the timer will actually run with
+	uint32_t problem = interrupter_checkTimer(period, compare);
+	if (problem) {
+		interrupter1_WritePeriod(INT_SAFE_PERIOD);
+		interrupter1_WriteCompare(INT_SAFE_COMPARE);
+		CyGlobalIntEnable;
+		interrupter_skipPulse(problem);
+		return;
+	}
+
+	//trigger pulse
 	interrupter1_control_Control = INT_TRIG;
 	interrupter1_control_Control = INT_KILL_ALL;
-    
-    CyGlobalIntEnable;
-    
+
+	CyGlobalIntEnable;
+
 #ifdef SIMULATOR
 	//Feed the simulated CT1 peak detector so autotune sees a pulse response.
-	sim_hw_oneshot(pw, ct1_dac_val[0]);
+	sim_hw_oneshot(pw_us, ct1_dac_val[0]);
 #endif
+}
+
+/** @brief Pulses skipped by the checks in interrupter_oneshotRaw() (reported as an alarm by the fault task) */
+volatile uint32_t interrupter_skippedPulses = 0;
+/** @brief Why the last pulse was skipped (INT_SKIP_*) */
+volatile uint32_t interrupter_lastSkipReason = 0;
+
+/**
+ * @brief Count a skipped pulse
+ * @param reason INT_SKIP_* code
+ *
+ * Called from the pulse ISR, so no alarm here (alarm_push is not ISR safe): tsk_fault reports it.
+ */
+static void interrupter_skipPulse(uint32_t reason) {
+	interrupter_lastSkipReason = reason;
+	interrupter_skippedPulses++;
+}
+
+/**
+ * @brief Timer register values for one pulse
+ * @param pw_us On time in microseconds
+ * @param offtime_us Minimum time after the pulse before the next one can start
+ * @param period Period register value
+ * @param compare Compare register value
+ * @return pdFALSE if the values don't fit the 16 bit timer (nothing is written then)
+ *
+ * The timer counts down from period, the output is on while the counter is above compare: on time = period - compare.
+ * The 3 counts of latency are taken off the period. Calculated in 32 bit, so nothing wraps around: a wrapped period
+ * or compare value can turn into a pulse of up to 65 ms.
+ */
+static uint32_t interrupter_calcTimer(uint32_t pw_us, uint32_t offtime_us, uint16_t *period, uint16_t *compare) {
+	if (pw_us > INT_PW_HARD_MAX_US) return pdFALSE;
+	//the compare value can't go below 0 (offtime has a minimum of 3 anyway)
+	if (offtime_us < INT_TIMER_LATENCY) offtime_us = INT_TIMER_LATENCY;
+	if (offtime_us > 0xFFFF) return pdFALSE;
+
+	uint32_t prd = offtime_us + pw_us - INT_TIMER_LATENCY;
+	if (prd > 0xFFFF) return pdFALSE;
+
+	*period = (uint16_t) prd;
+	*compare = (uint16_t) (prd - pw_us);
+	return pdTRUE;
+}
+
+/**
+ * @brief Checks the timer registers right before a pulse is triggered
+ * @param period Period value that was written
+ * @param compare Compare value that was written
+ * @return 0 if the pulse may be triggered, otherwise the INT_SKIP_* reason
+ *
+ * Reads the registers back (the period is in datapath FIFO 0, which the PWM component sets up as a single register,
+ * so reading it doesn't change it) and checks the on time they give against the maximum pulse width.
+ */
+static uint32_t interrupter_checkTimer(uint16_t period, uint16_t compare) {
+	uint16_t actualPeriod = interrupter1_ReadPeriod();
+	uint16_t actualCompare = interrupter1_ReadCompare();
+
+	if (actualPeriod != period || actualCompare != compare) return INT_SKIP_READBACK;
+	if (actualCompare > actualPeriod) return INT_SKIP_READBACK;
+
+	uint32_t onTime = (uint32_t) actualPeriod - actualCompare;
+	if (onTime > configuration.max_tr_pw || onTime > INT_PW_HARD_MAX_US) return INT_SKIP_TOO_LONG;
+	return 0;
 }
 
 /**
@@ -289,13 +375,24 @@ void interrupter_update_ext() {
     uint32_t pw = configuration.max_tr_pw;
     
     //TODO is this actually necessary? We would only be enforcing this offtime when the interrupter off signal comes from the timer itself
-    uint16_t prd = param.offtime + pw;
-    
+	uint16_t period;
+	uint16_t compare;
+	if (!interrupter_calcTimer(pw, param.offtime, &period, &compare)) {
+		//doesn't fit the timer: leave the external input off
+		alarm_push(ALM_PRIO_CRITICAL, "INT: max_tr_pw + offtime too long for the timer, external interrupter not enabled", pw);
+		CyGlobalIntDisable;
+		interrupter1_WritePeriod(INT_SAFE_PERIOD);
+		interrupter1_WriteCompare(INT_SAFE_COMPARE);
+		interrupter1_control_Control = INT_KILL_ALL;
+		CyGlobalIntEnable;
+		return;
+	}
+
 	/* Update Interrupter PWMs with new period/pw */
 	CyGlobalIntDisable;
-	interrupter1_WritePeriod(prd - 3);
-	interrupter1_WriteCompare(prd - pw - 3);
-    
+	interrupter1_WritePeriod(period);
+	interrupter1_WriteCompare(compare);
+
     switch(configuration.ext_interrupter){
         case 0:
             interrupter1_control_Control = INT_KILL_ALL;

@@ -228,9 +228,20 @@ uint8_t EEPROM_1_Write(const uint8 * rowData, uint8 rowNumber) ;
 uint8_t EEPROM_1_ReadByte(uint16 address) ;
 
 
-#define interrupter1_WritePeriod(x)
+/* Period and compare registers are kept, so the register check before a pulse (interrupter.c) works here too */
+extern uint16_t sim_int1_period;
+extern uint16_t sim_int1_compare;
+#define interrupter1_WritePeriod(x) (sim_int1_period = (uint16_t)(x))
+#define interrupter1_ReadPeriod() (sim_int1_period)
 #define interrupter1_WriteCompare1(x)
 #define interrupter1_WriteCompare2(x)
+#define interrupter1_WriteCompare(x) (sim_int1_compare = (uint16_t)(x))
+#define interrupter1_ReadCompare() (sim_int1_compare)
+/* Interrupter status register (bit 0: pulse running). Simulated pulses don't take time, so it never reads busy.
+ * interrupter1_status_INPUTS is the number of inputs, as in the generated PSoC header (not the register). */
+#define interrupter1_status_INPUTS 2
+#define interrupter1_status_Status 0
+#define interrupter1_status_Read() 0
 #define interrupter1_Start()
 
 #define I2C_WRITE_XFER_MODE 0

@@ -62,6 +62,7 @@ uint8 tsk_fault_initVar = 0u;
 #include "telemetry.h"
 #include "tsk_priority.h"
 #include "tsk_analog.h"
+#include "interrupter.h"
 
 /* `#END` */
 /* ------------------------------------------------------------------------ */
@@ -202,6 +203,40 @@ void handle_no_fb(void){
     
 }
 
+/*
+ * Pulses the interrupter skipped because its timer registers failed the check right before the trigger
+ * (interrupter_oneshotRaw runs in the pulse ISR and can't push alarms itself). At most one alarm a second, with the
+ * number of pulses skipped since the last one.
+ */
+#define SKIP_REPORT_LOOPS (1000 / FAULT_LOOP_SPEED_MS)
+void handle_skipped_pulses(){
+    static uint32_t reported = 0;
+    static uint32_t wait = 0;
+    if(wait){
+        wait--;
+        return;
+    }
+    uint32_t skipped = interrupter_skippedPulses;
+    if(skipped == reported) return;
+    int32_t count = (int32_t)(skipped - reported);
+    reported = skipped;
+    wait = SKIP_REPORT_LOOPS;
+    switch(interrupter_lastSkipReason){
+        case INT_SKIP_RANGE:
+            alarm_push(ALM_PRIO_CRITICAL, "INT: Pulses skipped, pulse width + offtime too long for the timer", count);
+            break;
+        case INT_SKIP_READBACK:
+            alarm_push(ALM_PRIO_CRITICAL, "INT: Pulses skipped, timer registers read back wrong", count);
+            break;
+        case INT_SKIP_TOO_LONG:
+            alarm_push(ALM_PRIO_CRITICAL, "INT: Pulses skipped, timer set longer than max_tr_pw", count);
+            break;
+        default:
+            alarm_push(ALM_PRIO_CRITICAL, "INT: Pulses skipped by the timer check", count);
+            break;
+    }
+}
+
 void vWD_Timer_Callback(TimerHandle_t xTimer){
     if(sysfault.watchdog==0){
         alarm_push(ALM_PRIO_CRITICAL, "WD: Watchdog triggered", ALM_NO_VALUE);
@@ -249,6 +284,7 @@ void tsk_fault_TaskProc(void *pvParameters) {
         handle_FAULT();
         LED_com_Write(LED_OFF);
         handle_no_fb();
+        handle_skipped_pulses();
 		/* `#END` */
 		vTaskDelay(FAULT_LOOP_SPEED_MS / portTICK_PERIOD_MS);
 	}

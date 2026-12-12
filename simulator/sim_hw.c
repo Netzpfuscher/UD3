@@ -18,6 +18,8 @@ uint8_t system_fault_Read(){
 
 
 uint8_t interrupter1_control_Control=0;
+uint16_t sim_int1_period = 65000;
+uint16_t sim_int1_compare = 64999;
 uint8_t QCW_enable_Control=0;
 uint8_t IVO_UART_Control=0;
 uint8_t IVO_Control=0;

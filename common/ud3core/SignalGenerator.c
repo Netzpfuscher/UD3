@@ -1283,8 +1283,10 @@ static void SigGen_task(void * callData){
                             //block timer for this iteration
                             data->voice[currVoice].alreadyTriggered = 1;
 
-                            //and finally go back to the start of the list
-                            currVoice = 0;
+                            //and finally go back to the start of the list (the loop's ++ makes this 0, so voice 0 is checked again
+                            //too). continue: the rest of this pass must not run with the reset index
+                            currVoice = (uint32_t) -1;
+                            continue;
                         }
                     }
                     
@@ -1312,8 +1314,10 @@ static void SigGen_task(void * callData){
                             //block timer for this iteration
                             data->voice[currVoice].alreadyTriggered = 1;
 
-                            //and finally go back to the start of the list
-                            currVoice = 0;
+                            //and finally go back to the start of the list (the loop's ++ makes this 0, so voice 0 is checked again
+                            //too). continue: the rest of this pass must not run with the reset index
+                            currVoice = (uint32_t) -1;
+                            continue;
                         }
                     }
                 }

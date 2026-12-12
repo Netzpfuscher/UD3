@@ -62,6 +62,31 @@
 /** @brief Invert external interrupter input polarity */
 #define INT_EXT_INV     0b1000
 
+/* Interrupter timer limits (one-shot pulses and external mode) */
+
+/** @brief No pulse is ever set up longer than this, whatever the configuration says (max_tr_pw's upper limit) */
+#define INT_PW_HARD_MAX_US 10000
+
+/** @brief Counts the timer runs longer than written (taken off the period) */
+#define INT_TIMER_LATENCY 3
+
+/** @brief Safe register values: on for one count (also used after a failed register check) */
+#define INT_SAFE_PERIOD  65000
+#define INT_SAFE_COMPARE 64999
+
+/* Why interrupter_oneshotRaw() skipped a pulse (interrupter_lastSkipReason) */
+
+/** @brief Pulse width and offtime don't fit the 16 bit timer */
+#define INT_SKIP_RANGE    1
+/** @brief The timer registers don't read back what was written */
+#define INT_SKIP_READBACK 2
+/** @brief The registers give an on time above max_tr_pw */
+#define INT_SKIP_TOO_LONG 3
+
+/** @brief Pulses skipped by the register checks, and why the last one was (INT_SKIP_*) */
+extern volatile uint32_t interrupter_skippedPulses;
+extern volatile uint32_t interrupter_lastSkipReason;
+
 /* DMA Configuration for interrupter parameter updates */
 
 /** @brief Bytes transferred per DMA burst for interrupter updates (8 bytes total) */

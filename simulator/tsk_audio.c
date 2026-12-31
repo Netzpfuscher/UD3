@@ -15,6 +15,7 @@
 #include "cli_basic.h"
 #include "clock.h"
 #include "SignalGenerator.h"
+#include "tsk_sim.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,6 +108,8 @@ bool is_before(struct timespec a, struct timespec b) {
 }
 
 void simulator_process_audio(SigGen_taskData_t* data, SigGen_pulseData_t* read_pulse) {
+    /* UD3SIM_BUS_MODEL=pulses: the pulses are fired and drive the bus current model (tsk_sim.c) */
+    if (sim_bus_pulses_consume(data, read_pulse)) { return; }
     if (!audio_pipe) { return; }
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);

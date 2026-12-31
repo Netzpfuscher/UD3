@@ -110,6 +110,18 @@ static rms_t voltage_bus;
  * normal buffer rate).
  */
 static int32_t current_idc_average = 0;
+//Average rectified bus current (CT2) in 0.1 A, for the grid limiter
+static volatile int32_t bus_i_avg_dA = 0;
+
+int32_t tsk_analog_bus_i_avg_dA(void){
+    return bus_i_avg_dA;
+}
+/*
+ * Zero point of the bus current sensor in ADC counts * 256, learned while the bus is off (no current can flow then).
+ * Without it, the sensor's / ADC's offset of a few counts showed as power with the bus just switched on (times the bus
+ * voltage: e.g. ~190 W at 375 V).
+ */
+static int32_t i_bus_zero_q8 = 0;
 static rms_t voltage_batt;
 
 static uint8_t ADC_mux_ctl[4] = {0x05, 0x02, 0x03, 0x00};
@@ -208,6 +220,7 @@ void calculate_rms(void) {
     
     uint32_t vdriver_accu=0;
     int32_t i_bus_sum=0;
+    int32_t i_bus_raw_sum=0;
     
     adc_sample_t* buffer = tsk_analog_get_readable_buffer();
     for(uint8_t i=0;i<ADC_BUFFER_CNT;i++){
@@ -219,15 +232,16 @@ void calculate_rms(void) {
 		tt.n.bus_v.value = read_bus_mv(rms_filter(&voltage_bus, buffer[i].v_bus)) / 1000;
 
 		// read the battery current (RMS, for display/diagnostics)
-        if(configuration.ct2_type==CT2_TYPE_CURRENT){
-		    tt.n.batt_i.value = (((uint32_t)rms_filter(&current_idc, buffer[i].i_bus) * params.idc_ma_count) / 100);
-            i_bus_sum += buffer[i].i_bus;
-        }else{
-            int32_t i_bus_sample = (int32_t)buffer[i].i_bus - (int32_t)params.ct2_offset_cnt;
-            if(i_bus_sample < 0) i_bus_sample = 0;
-            tt.n.batt_i.value = ((((int32_t)rms_filter(&current_idc, i_bus_sample)) * params.idc_ma_count) / 100);
-            i_bus_sum += i_bus_sample;
+        int32_t i_bus_raw = (int32_t)buffer[i].i_bus;
+        if(configuration.ct2_type!=CT2_TYPE_CURRENT){
+            i_bus_raw -= (int32_t)params.ct2_offset_cnt;
         }
+        i_bus_raw_sum += i_bus_raw;
+        //Signed for the average: clamping each sample to 0 would turn the noise around zero into a positive offset
+        int32_t i_bus_sample = i_bus_raw - (i_bus_zero_q8 >> 8);
+        i_bus_sum += i_bus_sample;
+        tt.n.batt_i.value = ((((int32_t)rms_filter(&current_idc, i_bus_sample < 0 ? 0 : i_bus_sample)) *
+                              params.idc_ma_count) / 100);
         
         vdriver_accu += buffer[i].v_driver;
         
@@ -238,10 +252,16 @@ void calculate_rms(void) {
      * not V_bus * I_dc_rms; the difference matters with capacitor-input
      * rectifiers because the current is a pulse train.
      */
+    //Bus off: whatever the sensor reads is its zero point (slowly averaged, noise doesn't move it much)
+    if(tt.n.bus_status.value == BUS_OFF){
+        int32_t raw_avg_q8 = (i_bus_raw_sum * 256) / ADC_BUFFER_CNT;
+        i_bus_zero_q8 += (raw_avg_q8 - i_bus_zero_q8) / 32;
+    }
     int32_t i_bus_buffer_avg = i_bus_sum / ADC_BUFFER_CNT;
     current_idc_average += (i_bus_buffer_avg - current_idc_average) / 16;
     if(current_idc_average < 0) current_idc_average = 0;
     uint32_t batt_i_avg = ((uint32_t)current_idc_average * params.idc_ma_count) / 100;
+    bus_i_avg_dA = (int32_t)batt_i_avg;
     tt.n.avg_power.value = batt_i_avg * tt.n.bus_v.value / 10;
     
     vdriver_raw = vdriver_accu / ADC_BUFFER_CNT;
@@ -297,6 +317,34 @@ int16 initial_vbus, final_vbus, delta_vbus;
 uint32 charging_counter;
 uint8_t timer_triggerd=0;
 
+/*
+ * charge_timeout: a bus that is still at or below BUS_CHARGED_MIN_V charge_timeout seconds after the charge relay closed
+ * is shorted (or has no supply). The precharge resistor would take the full supply voltage until it burns, so charging
+ * is stopped and stays off, also for the autostart (charge_blocked, tsk_fault.c), until bus on or kill reset.
+ */
+static TickType_t charge_start_tick = 0;
+
+static uint8_t charge_timeout_check(void){
+    if(configuration.charge_timeout == 0 || tt.n.bus_status.value != BUS_CHARGING) return 0;
+    if(tt.n.bus_v.value > BUS_CHARGED_MIN_V) return 0;
+    if((TickType_t)(xTaskGetTickCount() - charge_start_tick) < pdMS_TO_TICKS((uint32_t)configuration.charge_timeout * 1000u)) return 0;
+    relay_write_bus(0);
+    relay_write_charge_end(0);
+    if(timer_triggerd){
+        xTimerStop(xCharge_Timer, 0);
+        timer_triggerd = 0;
+    }
+    charge_blocked = 1;
+    bus_command = BUS_COMMAND_OFF;
+    tt.n.bus_status.value = BUS_OFF;
+    charging_counter = 0;
+    sysfault.charge = 0;
+    sysfault.bus_uv = 1;
+    alarm_push_scaled(ALM_PRIO_ALARM, "BUS: Charge failed, insufficient voltage reached",
+                      tt.n.bus_v.value, tt.n.bus_v.divider, tt.n.bus_v.unit);
+    return 1;
+}
+
 
 void initialize_charging(void) {
 	tt.n.bus_status.value = BUS_OFF;
@@ -310,10 +358,11 @@ void initialize_charging(void) {
 void ac_precharge_bus_scheme(){
 	//we cant know the AC line voltage so we will watch the bus voltage climb and infer when its charged by it not increasing fast enough
 	//this logic is part of a charging counter
-    if(tt.n.bus_status.value == BUS_READY && tt.n.bus_v.value <20){
+    if(charge_timeout_check()) return;
+    if(tt.n.bus_status.value == BUS_READY && tt.n.bus_v.value < BUS_CHARGED_MIN_V){
         tt.n.bus_status.value=BUS_BATT_UV_FLT;
         if(sysfault.bus_uv==0){
-            alarm_push(ALM_PRIO_ALARM, "BUS: Undervoltage",tt.n.bus_v.value);
+            alarm_push_scaled(ALM_PRIO_ALARM, "BUS: Undervoltage", tt.n.bus_v.value, tt.n.bus_v.divider, tt.n.bus_v.unit);
         }
         sysfault.bus_uv=1;
         bus_command=BUS_COMMAND_FAULT;
@@ -324,7 +373,7 @@ void ac_precharge_bus_scheme(){
 	if (charging_counter > AC_PRECHARGE_TIMEOUT) {
 		final_vbus = tt.n.bus_v.value;
 		delta_vbus = final_vbus - initial_vbus;
-		if ((delta_vbus < 4) && (tt.n.bus_v.value > 20) && tt.n.bus_status.value == BUS_CHARGING) {
+		if ((delta_vbus < 4) && (tt.n.bus_v.value > BUS_CHARGED_MIN_V) && tt.n.bus_status.value == BUS_CHARGING) {
             if(!timer_triggerd){
                 timer_triggerd=1;
 			    xTimerStart(xCharge_Timer,0);
@@ -332,6 +381,7 @@ void ac_precharge_bus_scheme(){
 		} else if (tt.n.bus_status.value != BUS_READY) {
             if(tt.n.bus_status.value != BUS_CHARGING){
                 alarm_push(ALM_PRIO_INFO, "BUS: Charging", ALM_NO_VALUE);
+                charge_start_tick = xTaskGetTickCount();   //charge_timeout counts from here, for every new attempt
             }
             sysfault.charge=1;
 			relay_write_bus(1);
@@ -357,6 +407,10 @@ void ac_precharge_fixed_delay(){
 void vCharge_Timer_Callback(TimerHandle_t xTimer){
     timer_triggerd=0;
     if(bus_command== BUS_COMMAND_ON){
+        //bus on again while the bus off delay ran: with charge_timeout, an uncharged bus stays charging (no contactor
+        //onto a short), the charge_timeout check, still counting from the relay closing, decides
+        if(configuration.charge_timeout && configuration.ps_scheme == AC_PRECHARGE_BUS_SCHEME &&
+           tt.n.bus_status.value == BUS_CHARGING && tt.n.bus_v.value <= BUS_CHARGED_MIN_V) return;
         if(relay_read_bus()){
             alarm_push(ALM_PRIO_INFO, "BUS: Ready", ALM_NO_VALUE);
             relay_write_charge_end(1);
@@ -374,6 +428,10 @@ void vCharge_Timer_Callback(TimerHandle_t xTimer){
 }
 
 void control_precharge(void) { //this gets called from tsk_analogs.c when the ADC data set is ready, 8khz rep rate
+
+    //after a charge_timeout trip the autostart leaves the bus off (tsk_hypervisor), so a bus command "on" now comes
+    //from the user (bus on, the wizard): charging may start again
+    if (charge_blocked && bus_command == BUS_COMMAND_ON) charge_blocked = 0;
 
 	if (bus_command == BUS_COMMAND_ON) {
         switch(configuration.ps_scheme){

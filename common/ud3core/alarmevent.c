@@ -38,6 +38,8 @@
 #include "task.h"
 #include "queue.h"
 #include "cli_basic.h"
+#include "helper/printf.h"
+#include "helper/teslaterm.h"
 
 /** @brief FreeRTOS queue handle for alarm storage */
 xQueueHandle qAlarms;
@@ -56,6 +58,10 @@ uint16_t num=0;
  * If queue is full, oldest alarm is automatically removed to make space.
  */
 void alarm_push(uint8_t level, const char* message, int32_t value){
+	alarm_push_scaled(level, message, value, 1, TT_UNIT_NONE);
+}
+
+void alarm_push_scaled(uint8_t level, const char* message, int32_t value, uint16_t divider, uint8_t unit){
 	ALARMS temp;
 	if(uxQueueSpacesAvailable(qAlarms)==0){
 		xQueueReceive(qAlarms,&temp,0);
@@ -65,6 +71,8 @@ void alarm_push(uint8_t level, const char* message, int32_t value){
 	temp.message = (char*)message;
 	temp.num = num;
 	temp.value = value;
+	temp.divider = divider ? divider : 1;
+	temp.unit = unit;
 	temp.timestamp = xTaskGetTickCount() * portTICK_RATE_MS;
 	xQueueSend(qAlarms,&temp,0);   
 	num++;
@@ -94,6 +102,8 @@ void alarm_push_c(uint8_t level, char* message, uint16_t len, int32_t value){
 	temp.message[len] = '\0';
 	temp.num = num;
 	temp.value = value;
+	temp.divider = 1;
+	temp.unit = TT_UNIT_NONE;
 	temp.timestamp = xTaskGetTickCount() * portTICK_RATE_MS;
 	xQueueSend(qAlarms,&temp,0);   
 	num++;
@@ -188,6 +198,32 @@ static const uint8_t c_C = 35;  /**< Message column */
  * - ALARM: Cyan
  * - CRITICAL: Red
  */
+void alarm_format_value(char *out, uint32_t size, const ALARMS *alm){
+	int32_t value = (int32_t)alm->value;
+	uint32_t divider = alm->divider ? alm->divider : 1;
+	if(divider == 1){
+		snprintf(out, size, "%li", (long)value);
+		return;
+	}
+	/* Decimals: one per factor of ten in the divider (10 -> 53.2); other dividers get three */
+	uint32_t decimals = 0;
+	uint32_t rest = divider;
+	while(rest > 1 && rest % 10 == 0){
+		rest /= 10;
+		decimals++;
+	}
+	uint32_t magnitude = value < 0 ? (uint32_t)(-(int64_t)value) : (uint32_t)value;
+	uint32_t whole = magnitude / divider;
+	uint32_t fraction;
+	if(rest == 1){
+		fraction = magnitude % divider;
+	}else{
+		decimals = 3;
+		fraction = (uint32_t)(((uint64_t)(magnitude % divider) * 1000u) / divider);
+	}
+	snprintf(out, size, "%s%lu.%0*lu", value < 0 ? "-" : "", (unsigned long)whole, (int)decimals, (unsigned long)fraction);
+}
+
 void print_alarm(ALARMS *temp,TERMINAL_HANDLE * handle){
 	TERM_sendVT100Code(handle, _VT100_CURSOR_SET_COLUMN, c_A);
 	ttprintf("%u",temp->num);
@@ -214,7 +250,9 @@ void print_alarm(ALARMS *temp,TERMINAL_HANDLE * handle){
 	if(temp->value==ALM_NO_VALUE){
 		ttprintf(" %s\r\n",temp->message);
 	}else{
-		ttprintf(" %s | Value: %i\r\n",temp->message ,temp->value);
+		char value[16];
+		alarm_format_value(value, sizeof(value), temp);
+		ttprintf(" %s | Value: %s %s\r\n",temp->message, value, temp->unit <= TT_UNIT_kHz ? units[temp->unit] : "");
 	} 
 	TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
 }

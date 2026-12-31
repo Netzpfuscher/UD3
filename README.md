@@ -95,6 +95,17 @@ make
 ./build/ud3sim
 ```
 
+### Ready-made programs
+
+Every release should have the simulator as programs for Linux and macOS (`ud3sim-<target>`, each with a description
+`ud3sim-<target>.json`), built and tried out by `.github/workflows/simulator.yml`. Teslaterm downloads them for its
+"Simulated Coil"; on Windows the Linux program runs in WSL. To build them yourself:
+
+```bash
+sh simulator/build-release.sh x86_64-linux      # -> simulator/build/release/
+python3 simulator/tests/smoke.py simulator/build/release/ud3sim-x86_64-linux
+```
+
 ### Simulator Features
 
 - Full FreeRTOS task scheduling (POSIX threads)

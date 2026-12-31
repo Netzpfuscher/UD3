@@ -71,26 +71,43 @@ uint32_t last_frame=4294967295;
 
 static SIDFrame_t currentFrame;
 
+/** SidProcessor_flushCount when the frame timing was last reset for a flush */
+static uint32_t flushSeen = 0;
+
 void tsk_sid_TaskProc(void *pvParameters) {
 
     alarm_push(ALM_PRIO_INFO, "TASK: SID started", ALM_NO_VALUE);
 	for (;;) {
-        //save some cpu cycles if not in use 
+        //save some cpu cycles if not in use
         if(param.synth != SYNTH_SID){
             vTaskDelay(pdMS_TO_TICKS(50));
             continue;
         }
-        
+
+        //a flush (SYNTH_CMD_FLUSH: pause, stop, seek) emptied the queue: the first frame after it is taken as soon as it
+        //comes, not after the time stamp of the last frame from before it
+        if(flushSeen != SidProcessor_flushCount){
+            flushSeen = SidProcessor_flushCount;
+            next_frame = l_time;
+            last_frame = l_time;
+        }
+
         //did the time come to recive a new frame from the queue? (l_time is system millisecond time)
         if (l_time > next_frame){
             //yes => do so
             if(xQueueReceive(qSID, &currentFrame, 0)){
-                //when do we need to do this again next time?
-                last_frame=l_time;
-                next_frame = currentFrame.next_frame;
-                
-                //send the frame to the processor
-                SidProcessor_handleFrame(&currentFrame);
+                //a frame from before a flush (taken just before the MIN task emptied the queue) doesn't play
+                if(currentFrame.flushCount == SidProcessor_flushCount){
+                    //when do we need to do this again next time?
+                    last_frame=l_time;
+                    next_frame = currentFrame.next_frame;
+
+                    //send the frame to the processor
+                    SidProcessor_handleFrame(&currentFrame);
+
+                    //flushed while the frame was being applied (the MIN task runs at a higher priority): silent again
+                    if(currentFrame.flushCount != SidProcessor_flushCount) SidProcessor_resetSid();
+                }
             }
         }
         

@@ -27,6 +27,15 @@
 /** @} */
 
 #define MAPPER_ALL_PROGRAMMS 0xff      //!< Wildcard program number (matches all)
+
+/**
+ * @brief Is this the header that ends a map table?
+ *
+ * Erased memory, or the all-zero header an upload ends with. A program without note ranges also has
+ * listEntries == 0, but a program number or a name: it is skipped, not the end of the table.
+ */
+#define MAPPER_IS_END_HEADER(HEADER_PTR) ((HEADER_PTR)->listEntries == 0xff || ((HEADER_PTR)->listEntries == 0 \
+    && (HEADER_PTR)->programNumberStart == 0 && (HEADER_PTR)->programNumberEnd == 0 && (HEADER_PTR)->name[0] == 0))
 #define MAPPER_VOLUME_MAX 0xff         //!< Maximum mapper volume value
 
 #define FREQ_MODE_OFFSET 1             //!< Frequency mode: offset from MIDI note
@@ -176,6 +185,19 @@ const char *Mapper_getProgrammName(uint32_t channel);
  * @param channel MIDI channel number (0-15)
  */
 void Mapper_volumeChangeHandler(uint32_t channel);
+
+/**
+ * @brief Volume of a note before VMS: the map's volume with the damper, pan, channel volume and velocity the map
+ *        enables, times midi_volumescale, clipped at MAX_VOL
+ *
+ * The one place for it: used at the note-on and for a volume or pan change while the note is held.
+ *
+ * @param baseVolume The map's own volume (0..MAX_VOL)
+ * @param flags Map flags (MAP_ENA_*)
+ * @param channel MIDI channel number (0-15)
+ * @param velocity Note velocity (1-127, with the velocity gain)
+ */
+uint32_t Mapper_getNoteVolume(uint32_t baseVolume, uint32_t flags, uint32_t channel, uint32_t velocity);
 
 /**
  * @brief Handle note on event

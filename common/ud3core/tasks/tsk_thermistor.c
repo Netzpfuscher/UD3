@@ -337,14 +337,14 @@ void tsk_thermistor_TaskProc(void *pvParameters) {
                 
         if(temp.fault1_cnt == 0){
             if(sysfault.temp1==0){
-                alarm_push(ALM_PRIO_CRITICAL, "NTC: Temperature Therm1 high", tt.n.temp1.value);
+                alarm_push_scaled(ALM_PRIO_CRITICAL, "NTC: Temperature Therm1 high", tt.n.temp1.value, tt.n.temp1.divider, tt.n.temp1.unit);
             }
             sysfault.temp1 = 1;
         }
         
         if(temp.fault2_cnt == 0){
             if(sysfault.temp2==0){
-                alarm_push(ALM_PRIO_CRITICAL, "NTC: Temperature Therm2 high", tt.n.temp2.value);
+                alarm_push_scaled(ALM_PRIO_CRITICAL, "NTC: Temperature Therm2 high", tt.n.temp2.value, tt.n.temp2.divider, tt.n.temp2.unit);
             }
             sysfault.temp2 = 1;
         }

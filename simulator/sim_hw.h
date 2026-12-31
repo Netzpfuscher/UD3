@@ -60,6 +60,7 @@ uint8_t no_fb_reg_Read();
 #define PWMB_init_DMA_DmaInitialize(p1, p2, p3, p4) 0
 #define QCW_CL_DMA_DmaInitialize(p1, p2, p3, p4) 0
 #define TR1_CL_DMA_DmaInitialize(p1, p2, p3, p4) 0
+#define TR1_CL_FT_DMA_DmaInitialize(p1, p2, p3, p4) 0
 #define fram_to_PWMA_DMA_DmaInitialize(p1, p2, p3, p4) 0
 #define PSBINIT_DMA_DmaInitialize(p1, p2, p3, p4) 0
 #define PWMB_PSB_DMA_DmaInitialize(p1, p2, p3, p4) 0
@@ -215,6 +216,8 @@ uint8_t VB2_Read();
 uint8_t VB3_Read();
 uint8_t VB4_Read();
 uint8_t VB5_Read();
+/* UD3SIM_HW_REV_BITS is set: the straps report a board revision (for the hw_rev feature string) */
+uint8_t sim_hw_rev_bits_set(void);
 
 
 void Fan_Write(uint8_t val);
@@ -233,15 +236,21 @@ extern uint16_t sim_int1_period;
 extern uint16_t sim_int1_compare;
 #define interrupter1_WritePeriod(x) (sim_int1_period = (uint16_t)(x))
 #define interrupter1_ReadPeriod() (sim_int1_period)
-#define interrupter1_WriteCompare1(x)
-#define interrupter1_WriteCompare2(x)
-#define interrupter1_WriteCompare(x) (sim_int1_compare = (uint16_t)(x))
-#define interrupter1_ReadCompare() (sim_int1_compare)
-/* Interrupter status register (bit 0: pulse running). Simulated pulses don't take time, so it never reads busy.
+/* The timer has two compare outputs: 1 is the pulse, 2 the soft start (kept for the pulse log, the pulse model
+ * doesn't use it: a pulse is limited at its full level, ct1_dac_val[1]) */
+extern uint16_t sim_int1_compare2;
+#define interrupter1_WriteCompare1(x) (sim_int1_compare = (uint16_t)(x))
+#define interrupter1_ReadCompare1() (sim_int1_compare)
+#define interrupter1_WriteCompare2(x) (sim_int1_compare2 = (uint16_t)(x))
+#define interrupter1_ReadCompare2() (sim_int1_compare2)
+/* UD3SIM_PULSE_LOG=<file>: a line per one-shot pulse and per change of the external interrupter's timer/DAC values */
+void sim_hw_log_ext(void);
+/* Interrupter status register. Simulated pulses don't take time, so it always reads idle: bit 0 set, as interrupter.c
+ * now reads bit 0 as INT_STATUS_READY (it was INT_STATUS_BUSY; with 0 here every oneshot pulse was dropped).
  * interrupter1_status_INPUTS is the number of inputs, as in the generated PSoC header (not the register). */
 #define interrupter1_status_INPUTS 2
-#define interrupter1_status_Status 0
-#define interrupter1_status_Read() 0
+#define interrupter1_status_Status 1
+#define interrupter1_status_Read() 1
 #define interrupter1_Start()
 
 #define I2C_WRITE_XFER_MODE 0

@@ -398,6 +398,7 @@ static const char *vms_type_name(VMS_MODTYPE t) {
 		case VMS_LIN:     return "LIN    ";
 		case VMS_SIN:     return "SIN    ";
 		case VMS_JUMP:    return "JUMP   ";
+		case VMS_DELAY:   return "DELAY  ";
 		default:          return "?      ";
 	}
 }
@@ -427,6 +428,10 @@ static const char *vms_target_name(KNOWN_VALUE t) {
 		case volumeTarget:  return "volumeTarget";
 		case volumeCurrent: return "volumeCurrent";
 		case volumeFactor:  return "volumeFactor";
+		case portamento:      return "portamento";
+		case portamentoSpeed: return "portamentoSpeed";
+		case CC_5:            return "CC_5";
+		case burstLength:     return "burstLength";
 		default:
 			if (t >= CC_102 && t <= CC_119) return "CC_10x";
 			return "?";

@@ -36,7 +36,9 @@ typedef enum {
 	VMS_EXP_INV,  //!< Inverted exponential modulation (decay/release)
 	VMS_LIN,      //!< Linear modulation
 	VMS_SIN,      //!< Sinusoidal modulation (LFO)
-	VMS_JUMP      //!< Immediate jump to target value
+	VMS_JUMP,     //!< Immediate jump to target value. Runs at once when it starts (periodMs only sets how often a
+	              //!< persistent one repeats)
+	VMS_DELAY     //!< Waits periodMs once (no value changed, target and params ignored), then starts its next blocks
 } VMS_MODTYPE;
 
 /**
@@ -54,6 +56,11 @@ typedef enum {
 	CC_110, CC_111, CC_112, CC_113, CC_114, CC_115, CC_116, CC_117, CC_118, CC_119,
 	HyperVoice_Count, HyperVoice_Phase, HyperVoice_Volume,
 	volume, volumeCurrent, volumeTarget, volumeFactor,
+	portamento,      //!< Glide factor: 1000000 = the previous note's pitch, 0 = this note's pitch (target and source)
+	portamentoSpeed, //!< Glide factor change per VMS_PORTAMENTO_PERIOD_MS (5 ms) from CC 5 (glide time 0..porta_max ms), negative (source)
+	CC_5,            //!< MIDI CC 5, portamento time (source, range-mappable like CC_102..119)
+	burstLength,     //!< Pulse-counted burst, x1000000 like HyperVoice_Count: N > 0 = N main pulses, then quiet (the note
+	                 //!< stays); written again a new burst starts; 0 = off, continuous (target and source)
 	KNOWNVAL_MAX,
 	ANNOYINGPAD = 0xffff //!< Padding for enum size
 } KNOWN_VALUE;
@@ -101,6 +108,7 @@ typedef enum {
 #define VMS_BLOCKID_DEFATTACK 0xfff0      //!< Default attack envelope block
 #define VMS_BLOCKID_DEFSUSTAIN 0xfff1     //!< Default sustain block
 #define VMS_BLOCKID_DEFRELEASE 0xfff2     //!< Default release envelope block
+#define VMS_BLOCKID_DEFPORTAMENTO 0xfff3  //!< Automatic portamento glide block (started by the firmware)
 /** @} */
 
 #define VMS_BLOCKSET_NEXTBLOCKS 1 //!< Next block set selector
@@ -108,6 +116,7 @@ typedef enum {
 
 #define VMS_VERSION 2             //!< VMS block format version
 #define VMS_UNITY_FACTOR 1000000  //!< Unity value for fixed-point factors
+#define VMS_PORTAMENTO_PERIOD_MS 5 //!< Period of the automatic portamento block; portamentoSpeed is the change per this period
 
 /**
  * @brief Sine wave modulation state
@@ -126,7 +135,7 @@ struct _VMS_VoiceData_t_ {
 	uint32_t freqTarget;   //!< Target frequency (dHz)
 	uint32_t freqCurrent;  //!< Current frequency (dHz)
 	int32_t freqFactor;    //!< Frequency modulation factor
-	uint32_t freqLast;     //!< Last frequency (for portamento)
+	uint32_t freqLast;     //!< Glide origin (dHz): the previous note's pitch on this channel (for portamento)
 
 	uint32_t onTimeTarget;  //!< Target on-time
 	uint32_t onTimeCurrent; //!< Current on-time
@@ -145,8 +154,8 @@ struct _VMS_VoiceData_t_ {
 	uint32_t hypervoiceVolumeCurrent; //!< Current hypervoice volume
 	uint32_t hypervoicePhase;         //!< Hypervoice phase offset
 
-	uint32_t portamentoTarget; //!< Portamento target frequency
-	int32_t portamentoCurrent; //!< Current portamento value
+	uint32_t portamentoTarget; //!< Unused
+	int32_t portamentoCurrent; //!< Glide factor (1000000 = freqLast, 0 = freqTarget)
 
 	uint32_t on; //!< Voice is active flag
 
@@ -163,6 +172,14 @@ struct _VMS_VoiceData_t_ {
 	uint32_t referencingBlocksCount; //!< Number of active blocks referencing this voice
 
 	uint32_t voiceIndex; //!< Voice index in signal generator
+
+	uint32_t noteOnEvent; //!< Note-on event that started the voice (VMSW_beginNoteOn), for the next note's glide origin
+	uint8_t layer;        //!< Index of the map entry (layered note ranges) that started the voice
+	uint8_t freqAbsolute; //!< A block wrote freqCurrent (absolute pitch): glide steps leave the pitch alone until a frequency
+	                      //!< factor write or a bend works it out again from the note
+	int32_t burstLength;  //!< Pulse-counted burst as written (x1000000, 0 = off)
+	uint8_t endsWithBurst; //!< The note ended (no block left after its note-off) with a pulse-counted burst: the burst
+	                       //!< plays out, then the voice is free (VMSW_endWithBurst, VMSW_isVoiceActive)
 };
 
 /**
@@ -179,6 +196,10 @@ struct _VMS_listDataObject_ {
 	DIRECTION thresholdDirection; //!< Threshold crossing direction
 	uint32_t nextRunTime;         //!< Next execution time (ms)
 	uint32_t periodMs;            //!< Execution period (ms)
+	uint32_t finished;            //!< Chain ended while the key was held: the block only waits for the note-off
+	uint32_t auxiliary;           //!< Started by the firmware (automatic portamento): not one of the voice's envelope blocks
+	uint32_t immediate;           //!< Started to run at once (a JUMP, a 0 ms delay) and not run yet
+	uint32_t waitUntil;           //!< VMS_DELAY: when the wait ends (ms)
 };
 
 /**
@@ -187,10 +208,22 @@ struct _VMS_listDataObject_ {
  * Packed structure defining a value source and threshold range.
  */
 typedef struct {
-	KNOWN_VALUE sourceId : 8;  //!< Parameter to check
-	int32_t rangeStart : 12;   //!< Threshold lower bound
-	int32_t rangeEnd : 12;     //!< Threshold upper bound
+	KNOWN_VALUE sourceId : 6;  //!< Parameter to read (bits 0-5)
+	uint32_t scale : 2;        //!< Scale code of the mapped result (bits 6-7, VMS_RANGE_SCALE_*)
+	int32_t rangeStart : 12;   //!< Range start (bits 8-19, signed)
+	int32_t rangeEnd : 12;     //!< Range end (bits 20-31, signed)
 } __attribute__((packed)) RangeParameters;
+
+/** @name Variable parameter layout (RangeParameters as a 32 bit value; VMS.c decodes it with these shifts)
+ * @{
+ */
+#define VMS_RANGE_SOURCE_MASK 0x3f  //!< bits 0-5: the source (KNOWN_VALUE)
+#define VMS_RANGE_SCALE_SHIFT 6     //!< bits 6-7: the scale code
+#define VMS_RANGE_SCALE_1     0     //!< mapped result as it is (all maps before the scale code)
+#define VMS_RANGE_SCALE_1000  1     //!< mapped result x1000 (e.g. a range 0..1000 = factor 0..1.0)
+#define VMS_RANGE_SCALE_10000 2     //!< mapped result x10000
+                                    //!< 3: reserved, read as x1
+/** @} */
 
 /**
  * @brief VMS block definition
@@ -273,8 +306,20 @@ void VMS_killBlocks();
  * @param block Pointer to VMS block definition
  * @param output Output index
  * @param voiceId Voice index
+ * @return 1 if the block was added, 0 if not (invalid block, block cap, out of memory)
  */
-void VMS_addBlockToList(const VMS_Block_t *block, uint32_t output, uint32_t voiceId);
+uint32_t VMS_addBlockToList(const VMS_Block_t *block, uint32_t output, uint32_t voiceId);
+
+/**
+ * @brief Add a firmware block (automatic portamento) to the execution list
+ *
+ * Like VMS_addBlockToList, but the block is marked auxiliary: it doesn't count as one of the voice's envelope blocks
+ * (release, note-off watcher and silencing decisions), it removes itself when it reaches its target, and it removes
+ * itself without writing once the voice's note has ended and no envelope block is left.
+ *
+ * @return 1 if the block was added, 0 if not
+ */
+uint32_t VMS_addAuxiliaryBlockToList(const VMS_Block_t *block, uint32_t output, uint32_t voiceId);
 
 /**
  * @brief Run VMS scheduler

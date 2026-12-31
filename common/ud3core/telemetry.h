@@ -131,7 +131,8 @@ typedef struct __tele_human__ {
 	TELE tx_datarate;   /**< Data transmission rate (bytes/sec) */
 	TELE rx_datarate;   /**< Data reception rate (bytes/sec) */
 	TELE dutycycle;     /**< Current duty cycle (percent * 100) */
-	TELE grid_scale;    /**< Grid limiter duty scale (0.1 % units) */
+	TELE grid_scale;    /**< Grid limiter: top of the pulse current limit, of max_tr_current (0.1 % units) */
+	TELE primary_rms;   /**< Primary RMS current from every pulse's peak and on-time (0.1 A units) */
 } TELE_HUMAN;
 
 /**

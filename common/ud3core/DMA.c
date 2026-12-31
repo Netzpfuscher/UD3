@@ -51,7 +51,8 @@
  *
  * 4. **Current Limiting**:
  *    - QCW_CL: Update DAC for QCW mode current limit
- *    - TR1_CL: Update DAC for transient mode current limit
+ *    - TR1_CL: Update DAC for transient mode current limit (start of a pulse)
+ *    - TR1_CL_FT: Update DAC to the full limit after the soft start time
  *
  * All DMA channels are configured with circular transfer descriptors
  * (looping back to themselves or cycling through a sequence) and enabled
@@ -189,18 +190,33 @@ void initialize_DMA(void) {
 	/* ========================================================================
 	 * Transient Mode Current Limit DMA
 	 * Updates DAC for TR1 mode current limiting (uses ct1_dac_val[0])
+	 * One TD of one byte that loops to itself: one request, one write. (It used to be two TDs that wrote the value
+	 * twice, as the DAC of the old PSoC 5A needed; the PSoC 5LP doesn't.)
 	 * ======================================================================== */
 	uint8 TR1_CL_DMA_Chan;
-	uint8 TR1_CL_DMA_TD[2];
+	uint8 TR1_CL_DMA_TD[1];
 	TR1_CL_DMA_Chan = TR1_CL_DMA_DmaInitialize(TR1_CL_DMA_BYTES_PER_BURST, TR1_CL_DMA_REQUEST_PER_BURST,
 											   HI16(TR1_CL_DMA_SRC_BASE), HI16(TR1_CL_DMA_DST_BASE));
 	TR1_CL_DMA_TD[0] = CyDmaTdAllocate();
-	TR1_CL_DMA_TD[1] = CyDmaTdAllocate();
-	CyDmaTdSetConfiguration(TR1_CL_DMA_TD[0], 1, TR1_CL_DMA_TD[1], TD_AUTO_EXEC_NEXT);
-	CyDmaTdSetConfiguration(TR1_CL_DMA_TD[1], 1, TR1_CL_DMA_TD[0], 0);
+	CyDmaTdSetConfiguration(TR1_CL_DMA_TD[0], 1, TR1_CL_DMA_TD[0], 0);
 	CyDmaTdSetAddress(TR1_CL_DMA_TD[0], LO16((uint32)&ct1_dac_val[0]), LO16((uint32)CT1_dac_Data_PTR));
-	CyDmaTdSetAddress(TR1_CL_DMA_TD[1], LO16((uint32)&ct1_dac_val[0]), LO16((uint32)CT1_dac_Data_PTR));
 	CyDmaChSetInitialTd(TR1_CL_DMA_Chan, TR1_CL_DMA_TD[0]);
 	CyDmaChEnable(TR1_CL_DMA_Chan, 1);
+
+	/* ========================================================================
+	 * Transient Mode Full Throttle Current Limit DMA
+	 * Soft start: TR1_CL_DMA loads the start level (ct1_dac_val[0]) when a pulse starts; this channel is requested by
+	 * the interrupter timer's second compare output (cl_ft) and loads the pulse's full limit (ct1_dac_val[1]).
+	 * One TD of one byte that loops to itself: one request, one write.
+	 * ======================================================================== */
+	uint8 TR1_CL_FT_DMA_Chan;
+	uint8 TR1_CL_FT_DMA_TD[1];
+	TR1_CL_FT_DMA_Chan = TR1_CL_FT_DMA_DmaInitialize(TR1_CL_FT_DMA_BYTES_PER_BURST, TR1_CL_FT_DMA_REQUEST_PER_BURST,
+													 HI16(TR1_CL_FT_DMA_SRC_BASE), HI16(TR1_CL_FT_DMA_DST_BASE));
+	TR1_CL_FT_DMA_TD[0] = CyDmaTdAllocate();
+	CyDmaTdSetConfiguration(TR1_CL_FT_DMA_TD[0], 1, TR1_CL_FT_DMA_TD[0], 0);
+	CyDmaTdSetAddress(TR1_CL_FT_DMA_TD[0], LO16((uint32)&ct1_dac_val[1]), LO16((uint32)CT1_dac_Data_PTR));
+	CyDmaChSetInitialTd(TR1_CL_FT_DMA_Chan, TR1_CL_FT_DMA_TD[0]);
+	CyDmaChEnable(TR1_CL_FT_DMA_Chan, 1);
     
 }

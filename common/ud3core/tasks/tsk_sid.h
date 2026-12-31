@@ -99,6 +99,7 @@ typedef struct {
 	uint32_t frequency_dHz[N_SIDCHANNEL];  //!< Frequency in decihertz per channel
 	uint32_t pulsewidth[N_SIDCHANNEL];     //!< Pulse width per channel
 	uint32_t next_frame;                   //!< Timestamp for next frame
+	uint32_t flushCount;                   //!< SidProcessor_flushCount when queued (frames from before a flush don't play)
 } SIDFrame_t;
 
 /**

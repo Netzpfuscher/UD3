@@ -254,6 +254,9 @@ void VMS_print_blk(TERMINAL_HANDLE* handle,uint32_t id ,const VMS_Block_t* blk, 
         case VMS_JUMP:
             ttprintf("JUMP");
         break;
+        case VMS_DELAY:
+            ttprintf("DELAY");
+        break;
     }
     
     ttprintf("\r\n%*sTarget: ", indent, "");
@@ -332,6 +335,18 @@ void VMS_print_blk(TERMINAL_HANDLE* handle,uint32_t id ,const VMS_Block_t* blk, 
         break;
         case volumeFactor:
             ttprintf("Volume_Factor");
+        break;
+        case portamento:
+            ttprintf("Portamento");
+        break;
+        case portamentoSpeed:
+            ttprintf("Portamento_Speed");
+        break;
+        case CC_5:
+            ttprintf("CC_5");
+        break;
+        case burstLength:
+            ttprintf("Burst_Length");
         break;
         default:
             ttprintf("default");

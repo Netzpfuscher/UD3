@@ -124,8 +124,8 @@ MIDI synthesizer status monitor (press CTRL+C to exit).
 - **Source**: `common/ud3core/interrupter.c:630`
 
 #### `grid [status|reset]`
-Show the grid/fuse power limiter status or reset its duty scale, I2t accumulator and trip latch.
-- **`grid`** / **`grid status`**: Show fuse settings, estimated grid current, DC power, duty scale, I2t utilisation and state (`OK`, `LIMITING`, `TRIPPED`)
+Show the grid/fuse limiter status or reset its duty scale, breaker model and trip latch.
+- **`grid`** / **`grid status`**: Show breaker type and rating, supply, form factor, the measured average bus current, the line current per phase it gives, duty scale, breaker heat and state (`OK`, `LIMITING`, `TRIPPED`)
 - **`grid reset`**: Clear the limiter state; `kill reset` also clears it
 - **Source**: `common/ud3core/cli_common.c`, `common/ud3core/tasks/tsk_duty.c`
 
@@ -342,13 +342,11 @@ Parameters are defined in `common/ud3core/cli_common.c` in the `confparam[]` arr
 
 | Parameter | Type | Range | Default | Description |
 |-----------|------|-------|---------|-------------|
-| `grid_fuse` | Config | 0-200 | 0 | Grid fuse rating [A RMS], 0=disabled |
-| `grid_voltage` | Config | 100-600 | 230 | Nominal grid voltage [V RMS] |
-| `grid_phases` | Config | 1-3 | 1 | 1=single phase, 3=three phase |
-| `grid_pf` | Config | 0.10-1.00 | 0.60 | True mains power factor (including rectifier distortion) |
-| `grid_margin` | Config | 10-100 | 80 | Continuous limit as % of fuse rating |
-| `grid_eff` | Config | 50-100 | 95 | Rectifier efficiency [%] (sensor is after the rectifier) |
-| `grid_i2t_time` | Config | 1-60 | 5 | I2t trip time at 150% of fuse rating [s] |
+| `grid_fuse` | Config | 0-200 | 0 | Breaker/fuse rating per phase [A], 0=limiter off |
+| `grid_breaker` | Config | 0-4 | 1 | Breaker type: 0=A, 1=B, 2=C, 3=D (IEC 60898), 4=US (UL 489) |
+| `grid_supply` | Config | 0-2 | 0 | 0=single phase, 1=single phase with voltage doubler, 2=three phase |
+| `grid_form` | Config | 0, 1.00-2.50 | 0 | Line current form factor against a sine; 0 = typical for the supply (1.80 / 2.00 / 1.30) |
+| `grid_margin` | Config | 10-100 | 80 | Continuous limit as % of the breaker rating |
 
 The limiter estimates grid current from filtered DC-bus power:
 
@@ -449,7 +447,7 @@ After adding or changing these parameters, run `eeprom save` to persist them.
 
 | Parameter | Type | Range | Default | Description |
 |-----------|------|-------|---------|-------------|
-| `minDutyOffset` | Config | 0-100 | 0 | Min pulse width as % of max pulse width |
+| `min_music_pw` | Config | 0-1000 | 0 | Shortest pulse of a sounding MIDI/SID note [µs], 0=off (replaces `minDutyOffset`) |
 | `comp_attac` | Config | 0-255 | 20 | Compressor attack setting |
 | `comp_sustain` | Config | 0-255 | 44 | Compressor sustain setting |
 | `comp_release` | Config | 0-255 | 20 | Compressor release setting |
@@ -558,12 +556,6 @@ Many parameters trigger callback functions when changed. These callbacks perform
 
 **Actions**:
 - Recalculate NTC thermistor lookup table
-
-### `callback_siggen`
-**Triggered by**: `minDutyOffset`
-
-**Actions**:
-- Update signal generator minimum duty cycle
 
 ### `callback_hwGauge`
 **Triggered by**: `hwGauge_cfg`

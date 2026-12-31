@@ -282,7 +282,7 @@ QCW uses the same 8 kHz `isr_synth` but bypasses normal pulse scheduling:
 
 The grid limiter scales the QCW ramp maximum and refuses to start a pulse when
 the limiter has no headroom. If an active QCW pulse exceeds the continuous
-grid limit, the limiter calls `qcw_stop()`; a severe I²t event kills the output.
+grid limit, the limiter calls `qcw_stop()`; a breaker trip (thermal model or instant level) kills the output.
 
 ### 6.5 Duty control and the grid/fuse limiter
 
@@ -292,29 +292,42 @@ Two slow control layers sit around the pulse scheduler:
    current duty. It adjusts an internal gain to keep duty below the effective
    maximum.
 2. **Grid/fuse limiter** (`tasks/tsk_duty.c`, API in `tasks/grid_limit.h`) —
-   100 ms loop based on DC-bus power.
+   100 ms loop based on the measured average bus current.
 
-The grid limiter estimates:
+The grid limiter converts the measured current into the RMS line current per
+phase; no voltage, power factor or efficiency is involved:
 
 ```
-P_dc   = V_bus × I_dc,avg          (average rectified bus current)
-P_grid ≈ P_dc / rectifier_efficiency
-I_grid ≈ P_grid / (V_mains × PF × phase_factor)
+I_dc,avg = average rectified bus current (CT2)
+I_line   = I_dc,avg × supply_factor × form_factor
 ```
 
-The CT2 sensor is after the rectifier and before the bus capacitors, so its
-instantaneous waveform is a pulse train. The grid calculation must use
-average DC power, not `V_bus × I_bus,rms`; `tsk_analog` therefore keeps the
-RMS value for the bus-current display and a slower average current for
-`avg_power`. `grid_pf` is the true mains power factor (including rectifier
-distortion) and `grid_eff` is the rectifier efficiency. This assumes the
-sensor is DC-capable (Hall/shunt/isolated amplifier); a plain AC current
-transformer after the rectifier only sees the ripple and cannot measure the
-DC component.
+The CT2 sensor is after the rectifier and before the bus capacitors, so it
+carries the rectifier's output current: a pulse train whose average is the
+line current's rectified mean. `tsk_analog` keeps the RMS value for the
+bus-current display and a slower average (`tsk_analog_bus_i_avg_dA()`) for
+the limiter and `avg_power`. This assumes the sensor is DC-capable
+(Hall/shunt/isolated amplifier); a plain AC current transformer after the
+rectifier only sees the ripple and cannot measure the DC component.
 
-and derives a DC power limit from `grid_fuse`, `grid_voltage`, `grid_phases`,
-`grid_pf`, `grid_margin` and `grid_eff`. It outputs a duty scale in the range
-0…1000 (1000 = unrestricted). That scale is applied in:
+`supply_factor` is the RMS line current per ampere of average rectified
+current if the line current were a sine (`grid_supply`):
+
+| Supply | Factor | Why |
+|---|---|---|
+| Single phase bridge | π / (2√2) = 1.111 | the rectified current is \|i_line\| |
+| Single phase voltage doubler | 2 × 1.111 | each capacitor charges in one half wave, both carry the bus current |
+| Three phase bridge | √6 / π = 0.780 | P = √3 V_LL I_L = V_dc I_dc, V_dc = 3√2/π V_LL |
+
+`form_factor` (`grid_form`, ×100) is how much more RMS the real, pulsed line
+current has than that sine. 0 uses a typical value for a capacitor-input
+rectifier without PFC: 1.80 single phase, 2.00 doubler, 1.30 three phase.
+A clamp meter on the line gives the real value for a setup.
+
+The continuous limit is `grid_fuse` × `grid_margin` %. Above it the duty
+scale drops every 100 ms (0.5 … 10 % per step, depending on how far over);
+below 85 % of it the scale rises again by 0.2 % per 100 ms. The scale is in the
+range 0…1000 (1000 = unrestricted). That scale is applied in:
 
 - `SigGen_limit()` — effective maximum duty,
 - `DutyCompressor` — effective maximum duty,
@@ -325,21 +338,30 @@ calculated by the 100 ms grid loop takes effect while a note is already
 playing. Applying it only when voice parameters change would leave the old
 pulse width in the scheduler until the next note.
 
-The I²t model normalizes current as `x = I_grid / I_fuse`:
+The breaker model (`grid_breaker`) uses x = I_line / `grid_fuse`:
 
-```
-if x > 1.02: heat += (x² − 1) × 0.1 s
-else:        heat -= 0.1 s        (floored at 0)
-trip when heat >= 1.25 × grid_i2t_time
-```
+| Type | x_hold | Thermal fit | Instant band (x_mag) |
+|---|---|---|---|
+| A, B, C, D (IEC 60898) | 1.13 | 2.55 In → 5 s (standard: 1…60 s) | A 2…3, B 3…5, C 5…10, D 10…20 |
+| US (UL 489) | 1.00 | 2.00 In → 10 s (standard: < 2 min) | no classes, typically from 5 |
 
-`grid_i2t_time` is the tolerated time at 150 % of the fuse rating. A hard trip
-also occurs after 500 ms above 200 %. On trip the limiter kills the output,
-opens the bus, and latches until `grid reset` or `kill reset`.
+- **Thermal:** a first-order model heats towards x² with
+  τ = t_ref / ln(x_ref² / (x_ref² − x_hold²)) (23 s IEC, 35 s US) and cools
+  4× slower, so repeated bursts count on the safe side. It trips at x_hold²;
+  the "Fuse" telemetry shows the heat as % of that. Resulting trip times
+  (IEC): 1.2 In 50 s, 1.45 In 21 s, 2 In 9 s, 3 In 3.5 s — on the fast side
+  of the breakers' tolerance bands.
+- **Instant:** the magnetic trip reacts to the line current's peaks, which a
+  100 ms average of a pulsed current understates. So above 0.6 × x_mag the
+  output scale is halved every 100 ms (alarm "Near the breaker's instant
+  trip"), and after 500 ms above it the limiter trips.
 
-The limiter is intentionally supplementary. It estimates AC grid current from
-DC-bus power and assumes a power factor/efficiency; the physical fuse/breaker
-remains the primary protection.
+A trip kills the output, opens the bus, and latches until `grid reset` or
+`kill reset`. The alarms are "GRID: Breaker thermal limit reached" and
+"GRID: Breaker instant trip level".
+
+The limiter is intentionally supplementary: it models the breaker from the
+DC side, and the physical fuse/breaker remains the primary protection.
 
 ---
 

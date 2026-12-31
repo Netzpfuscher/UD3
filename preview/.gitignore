@@ -1,0 +1,4 @@
+# Zig (downloaded by build.js) and build output
+/.zig/
+/build/
+/build-native/

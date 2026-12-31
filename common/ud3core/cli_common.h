@@ -58,6 +58,16 @@ void init_config();
 void eeprom_load(TERMINAL_HANDLE * handle);
 
 /**
+ * @brief Whether a parameter may not be changed now (hw_rev while the board reports its revision)
+ *
+ * Prints why when it may not.
+ * @param p Parameter entry
+ * @param handle Terminal handle for the message
+ * @return pdTRUE: refused, don't set it
+ */
+uint8_t cli_param_refused(const parameter_entry * p, TERMINAL_HANDLE * handle);
+
+/**
  * @brief Clear screen command (legacy)
  * @param commandline Command line string
  * @param ptr Port structure pointer
@@ -162,6 +172,8 @@ struct config_struct{
     uint16_t max_qcw_pw; /**< Maximum QCW pulse width in 10us units */
     uint16_t max_tr_current; /**< Maximum transient mode current in amperes */
     uint16_t min_tr_current; /**< Minimum transient mode current in amperes */
+    uint16_t softstart_current; /**< Soft start: current limit at the start of a TR pulse in amperes, 0 = off */
+    uint16_t softstart_time; /**< Soft start: time after which a TR pulse gets its full current limit, in microseconds */
     uint16_t max_qcw_current; /**< Maximum QCW current in amperes */
     uint8_t temp1_max; /**< Maximum temperature 1 threshold in degrees C */
     uint8_t temp2_max; /**< Maximum temperature 2 threshold in degrees C */
@@ -191,6 +203,7 @@ struct config_struct{
     uint16_t ct2_offset; /**< CT2 offset voltage (div 1000) */
     uint32_t r_top; /**< Bus voltage divider top resistor in ohms (div 1000) */
     uint16_t chargedelay; /**< Charge relay delay in milliseconds */
+    uint8_t charge_timeout; /**< Charging stops if the bus is not above 20 V after this many seconds (0 = off) */
     uint8_t ivo_uart; /**< UART invert option: [RX][TX] bits */
     uint8_t ext_interrupter; /**< External interrupter enable (0=off, 1=on, 2=inverted) */
     uint8_t is_qcw; /**< QCW coil mode flag (0=TR, 1=QCW) */
@@ -205,28 +218,31 @@ struct config_struct{
     uint8_t hw_rev; /**< Hardware revision (0=3.0-3.1a, 1=3.1b, 2=3.1c) */
     uint8_t autostart; /**< Autostart flag */
     uint8_t min_fb_current; /**< Current threshold to switch to feedback mode */
+    uint8_t midi_volumescale; /**< Scale of every MIDI note's volume before VMS [%], clipped at full volume, 100=off */
     
-    uint8_t SigGen_minOtOffset; /**< Signal generator minimum offtime offset */
+    uint16_t min_music_pw; /**< Shortest pulse of a sounding music note (MIDI/VMS, SID) [us], 0=off */
     
     uint8_t compressor_attac; /**< Duty compressor attack setting */
     uint8_t compressor_sustain; /**< Duty compressor sustain setting */
     uint8_t compressor_release; /**< Duty compressor release setting */
     uint8_t compressor_maxDutyOffset; /**< Max duty offset before hard limit */
+    uint8_t compressor_on; /**< Duty compressor 1 = on, 0 = off (unity gain, the other compressor settings are kept) */
 
     uint8_t stereo_position; /**< Stereo position of the coil (MIDI pan 0=left 64=centre 127=right) */
     uint8_t stereo_width; /**< Pan steps around the position that play at full volume */
     uint8_t stereo_slope; /**< Volume drop per pan step outside the width (of 127) */
+    uint16_t porta_max; /**< Glide time at MIDI CC 5 = 127 (portamento), ms */
+    uint8_t porta_mode; /**< Portamento: 0 = every note glides, 1 = only notes that follow the previous one within the glide time */
     
     float drive_factor; /**< Drive voltage measurement calibration factor */
 
     /* Grid / fuse current limiter */
-    uint16_t grid_fuse; /**< Grid fuse rating in A RMS (0 = limiter disabled) */
-    uint16_t grid_voltage; /**< Nominal grid voltage in V RMS */
-    uint8_t grid_phases; /**< 1 = single phase, 3 = three phase */
-    uint8_t grid_pf; /**< Grid power factor, x100 (60 = 0.60) */
-    uint8_t grid_margin; /**< Continuous limit as % of fuse rating */
-    uint8_t grid_eff; /**< Rectifier/driver efficiency in % */
-    uint8_t grid_i2t_time; /**< I2t trip time at 150% fuse, in seconds */
+    uint16_t grid_fuse; /**< Breaker / fuse rating per phase in A RMS (0 = limiter disabled) */
+    uint8_t grid_breaker; /**< Breaker type: 0=A, 1=B, 2=C, 3=D (IEC 60898), 4=US (UL 489) */
+    uint8_t grid_supply; /**< 0 = single phase, 1 = single phase with voltage doubler, 2 = three phase */
+    uint8_t grid_form; /**< Line current form factor x100 against a sine (0 = typical for the supply) */
+    uint8_t grid_margin; /**< Continuous limit as % of the breaker rating */
+    uint16_t prim_rms_tau; /**< Averaging time constant of the primary RMS current, in 0.1 s */
 
     /* Telemetry layout. 0 = slot empty, 1..N_TELE = telemetry index + 1,
      * 0xFF = keep the built-in default. */

@@ -1,5 +1,6 @@
 #include "USBUART_1.h"
 #include "console.h"
+#include "sim_config.h"
 
 #include <stdio.h>
 #include <termios.h>
@@ -28,6 +29,12 @@ int _kbhit(void)
   {
     ungetc(ch, stdin);
     return 1;
+  }
+
+  // The other end of stdin is closed (not just: nothing to read right now), and whoever started the sim asked for this
+  if(sim_options.exit_on_stdin_close && feof(stdin))
+  {
+    _exit(0);
   }
  
   return 0;

@@ -121,8 +121,8 @@ void configure_CT1(void) {
 	params.min_tr_cl_dac_val = round(min_tr_cl_dac_val_temp);
 
 	//Populate DAC value array for DMA access
-	ct1_dac_val[0] = params.max_tr_cl_dac_val; // Transient mode
-	ct1_dac_val[1] = params.max_tr_cl_dac_val; // Transient mode (duplicate)
+	ct1_dac_val[0] = params.max_tr_cl_dac_val; // Transient mode: level at the start of a pulse (TR1_CL_DMA)
+	ct1_dac_val[1] = params.max_tr_cl_dac_val; // Transient mode: full level after the soft start time (TR1_CL_FT_DMA)
 	ct1_dac_val[2] = round(max_qcw_cl_dac_val_temp); // QCW mode
 
 	//Never let the minimum current limit exceed the maximum limit.
@@ -130,6 +130,19 @@ void configure_CT1(void) {
 
 	//Calculate range for dynamic current limiting
 	params.diff_tr_cl_dac_val = params.max_tr_cl_dac_val - params.min_tr_cl_dac_val;
+
+	//Soft start level (softstart_current, 0 = off): never above max_tr_current, and at least one DAC step when it is on
+	if (configuration.softstart_current == 0) {
+		params.softstart_cl_dac_val = 0;
+	} else {
+		float softstart_cl_dac_val_temp = (((float)configuration.softstart_current / (float)configuration.ct1_ratio) * configuration.ct1_burden) / (DAC_VOLTS_PER_STEP * 10);
+		if (softstart_cl_dac_val_temp > params.max_tr_cl_dac_val) softstart_cl_dac_val_temp = params.max_tr_cl_dac_val;
+		uint8 level = round(softstart_cl_dac_val_temp);
+		params.softstart_cl_dac_val = level ? level : 1;
+	}
+	//start level as interrupter_setExtLimit() sets it: the external interrupter's pulses get no other update when the
+	//breaker limiter is off (tsk_duty only resets ct1_dac_val[1])
+	if (params.softstart_cl_dac_val != 0 && ct1_dac_val[1] > params.softstart_cl_dac_val) ct1_dac_val[0] = params.softstart_cl_dac_val;
 }
 
 void configure_CT2(void) {

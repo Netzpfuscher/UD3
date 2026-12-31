@@ -68,9 +68,6 @@
 
 /* ===== Static Variables ===== */
 
-/** @brief Minimum on-time threshold (calculated from max_tr_pw * SigGen_minOtOffset%) */
-static int32_t SigGen_minOt = 0;
-
 /** @brief Pointer to main task data (voice array, pulse buffer, TR burst state) */
 static SigGen_taskData_t * taskData;
 
@@ -94,6 +91,9 @@ static uint32_t isEnabled = 1;
 
 /** @brief Bitmask of voices requiring immediate termination (noise mode switching) */
 static volatile uint32_t voicesToEradicate = 0;
+
+/** @brief Noise depth of each VMS voice (SigGen_setNoiseDepthVMS), Q15 */
+static uint32_t SigGen_vmsNoiseDepth[SIGGEN_VOICECOUNT] = {[0 ... SIGGEN_VOICECOUNT - 1] = SIGGEN_NOISE_DEPTH_FULL};
 
 /* ===== Conversion Macros ===== */
 
@@ -164,7 +164,146 @@ static void SigGen_setHyperVoiceParams(uint32_t voice, uint32_t count, uint32_t 
  * @param burstOn_us Burst on-time in microseconds (0 = no burst)
  * @param burstOff_us Burst off-time in microseconds
  */
-static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude, int32_t burstOn_us, int32_t burstOff_us);
+static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude, int32_t noiseDepth, int32_t burstOn_us, int32_t burstOff_us);
+
+/* ===== Pulse-counted burst (SigGen_setBurstVMS) =====
+ * A voice with pulseBurstLength N > 0 fires N main pulses, then it is quiet while its note goes on. Only main pulses
+ * count; the HyperVoice pulse of the last counted period still fires. A quiet voice is out of the pulse scheduling,
+ * the duty, the peak pulse width and the voice count. Voices without a burst work exactly as before. */
+
+/** @brief Shortest time from the end of the pulse queue to a burst voice's pulse: a queued period of 0 is dropped by
+ *  the timer ISR (and one below SIGGEN_MIN_PERIOD stretched), which would lose a counted pulse */
+#define SIGGEN_BURST_MIN_PERIOD_us 32
+/** @brief Time per task tick in which nothing was queued and the output was idle (vTaskDelay(1), 1 ms ticks) */
+#define SIGGEN_BURST_IDLE_TICK_us 1000
+
+/** @brief Ontime plus holdoff of the last real pulse in the queue still to go at the end of the queue (µs): a burst
+ *  voice that starts again must not fire inside it */
+static int32_t SigGen_burstHoldoff_us = 0;
+
+/** @brief The voice's burst fired its last main pulse (a HyperVoice pulse of that period may still be due) */
+static inline uint32_t SigGen_burstMainOff(volatile SigGen_voiceData_t * v){
+    return v->pulseBurstLength != 0 && v->pulseBurstLeft == 0;
+}
+
+/** @brief The voice's burst is over, HyperVoice pulse included: the voice is quiet until a new burst or burst off */
+static inline uint32_t SigGen_burstDone(volatile SigGen_voiceData_t * v){
+    return SigGen_burstMainOff(v) && v->currHPVDivider != 0;
+}
+
+/** @brief The voice takes part in the pulse scheduling (limitedEnabled, unless its burst is over) */
+static inline uint32_t SigGen_voiceRuns(volatile SigGen_voiceData_t * v){
+    return v->limitedEnabled && !SigGen_burstDone(v);
+}
+
+/** @brief A main pulse of the voice was merged into the pulse being built: count it for the burst */
+static inline void SigGen_burstCount(volatile SigGen_voiceData_t * v){
+    if(v->pulseBurstLength != 0 && v->pulseBurstLeft > 0 && v->limitedPulseWidth_us > 0) v->pulseBurstLeft--;
+}
+
+/** @brief Time passed for burst voices that are not scheduled (quiet, or off): counter counts down to 0 (the voice
+ *  may fire again one period after its last pulse) */
+static inline void SigGen_burstElapse(volatile SigGen_voiceData_t * v, int32_t time_us){
+    if(!v->pulseBurstUsed) return;
+    v->counter = (v->counter > time_us) ? v->counter - time_us : 0;
+}
+
+/* ===== Shortest music pulse (min_music_pw) =====
+ * With the fixed duty of MIDI/VMS and SID a note's pulse gets shorter the higher the note, and the duty compressor
+ * shortens every pulse further while the duty is over the limit (e.g. a low note joins). min_music_pw > 0 is the
+ * shortest pulse a sounding note gets: getFixedDutyOntime() raises a shorter ontime to it, SigGen_limit() keeps the
+ * compressor's gain and the duty limit from taking a pulse below it. The duty limit still holds: it is worked out with
+ * the raised pulses and takes the rest from the longer pulses; if the raised pulses alone are over it, every pulse is
+ * scaled down, the raised ones too. The grid limiter's stop still stops all. A note with ontime 0 stays silent. Not
+ * in TR mode. */
+
+/** @brief Shortest pulse of a sounding music note [us]: min_music_pw, at most max_tr_pw; 0 = off (and in TR/QCW modes) */
+static inline uint32_t SigGen_musicMinPw(){
+    if(synthMode != SYNTH_MIDI && synthMode != SYNTH_SID) return 0;
+    uint32_t minPw = configuration.min_music_pw;
+    if(minPw > configuration.max_tr_pw) minPw = configuration.max_tr_pw;
+    return minPw;
+}
+
+/**
+ * @brief Duty limit with the shortest music pulse, for SigGen_limit (instead of its plain scale)
+ *
+ * Every sounding main and HyperVoice pulse with its width after the compressor's gain; one shorter than minPw is
+ * raised to it. If the duty is then over the limit, the longer pulses are scaled down so that the total is at the
+ * limit and the raised ones stay at minPw (a pulse that the scale takes below minPw is raised too, and the scale is
+ * worked out again). Only if minPw for every pulse would reach the limit, all pulses are scaled down, minPw too. The
+ * duty is worked out in ppm, so the limit is held exactly (the plain scale works with whole percents per voice).
+ *
+ * @param minPw Shortest pulse [us] (SigGen_musicMinPw(), > 0)
+ * @param maxDuty_ppm Duty limit [ppm] (1000000 = 100 %), > 0
+ * @param ontimeScale Out: scale of the ontimes (MAX_VOL = none)
+ * @param minPwLimited Out: shortest pulse after the scale [us]
+ *
+ * Not inlined: its arrays (about 110 bytes) would otherwise sit on the stack of every SigGen_limit() call, also with
+ * min_music_pw = 0.
+ */
+static void __attribute__((noinline)) SigGen_limitMinPw(uint32_t minPw, uint32_t maxDuty_ppm, uint32_t * ontimeScale, uint32_t * minPwLimited){
+    //width [us] after the gain, and rate [mHz]: width * rate / 1000 = ppm
+    uint32_t width[2 * SIGGEN_VOICECOUNT];
+    uint32_t rate_mHz[2 * SIGGEN_VOICECOUNT];
+    uint8_t pinned[2 * SIGGEN_VOICECOUNT];
+    uint32_t count = 0;
+    uint32_t gain = Comp_getGain();
+    for(uint32_t currVoice = 0; currVoice < SIGGEN_VOICECOUNT; currVoice++){
+        volatile SigGen_voiceData_t * v = &taskData->voice[currVoice];
+        if(!v->enabled || SigGen_burstDone(v) || v->frequencyTenths <= 0) continue;
+        for(uint32_t hpv = 0; hpv < 2; hpv++){
+            int32_t pw = hpv ? v->hpvPulseWidth_us : v->pulseWidth_us;
+            if(pw <= 0) continue;
+            //HyperVoice pulse: one every hpvCount main pulses
+            if(hpv && (v->hpvCount <= 0 || v->noiseAmplitude != 0)) continue;
+            uint32_t w = (uint32_t)pw;
+            if(gain != COMP_UNITYGAIN) w = (w * gain) >> 15;
+            width[count] = w;
+            rate_mHz[count] = ((uint32_t)v->frequencyTenths * 100) / (hpv ? (uint32_t)v->hpvCount : 1);
+            pinned[count] = (w < minPw);
+            count++;
+        }
+    }
+
+    *ontimeScale = MAX_VOL;
+    *minPwLimited = minPw;
+
+    //duty with the raised pulses, and of minPw for every pulse
+    uint64_t total = 0, allAtMin = 0;
+    for(uint32_t i = 0; i < count; i++){
+        total += ((uint64_t)(pinned[i] ? minPw : width[i]) * rate_mHz[i]) / 1000;
+        allAtMin += ((uint64_t)minPw * rate_mHz[i]) / 1000;
+    }
+    if(total <= maxDuty_ppm) return;
+
+    if(allAtMin >= maxDuty_ppm){
+        //minPw alone reaches the limit: scale everything, minPw too
+        *ontimeScale = (uint32_t)(((uint64_t)maxDuty_ppm * MAX_VOL) / total);
+        *minPwLimited = (minPw * *ontimeScale) >> 15;
+        return;
+    }
+
+    //scale the longer pulses so that the total is at the limit; one that the scale takes below minPw stays at minPw
+    uint32_t scale = MAX_VOL;
+    for(uint32_t pass = 0; pass <= count; pass++){
+        uint64_t atMin = 0, rest = 0;
+        for(uint32_t i = 0; i < count; i++){
+            if(pinned[i]) atMin += ((uint64_t)minPw * rate_mHz[i]) / 1000;
+            else rest += ((uint64_t)width[i] * rate_mHz[i]) / 1000;
+        }
+        //(rest is > 0 here: with every pulse at minPw the duty would be allAtMin, below the limit)
+        if(rest == 0 || atMin >= maxDuty_ppm) break;
+        scale = (uint32_t)(((uint64_t)(maxDuty_ppm - atMin) * MAX_VOL) / rest);
+        if(scale > MAX_VOL) scale = MAX_VOL;
+        uint32_t changed = 0;
+        for(uint32_t i = 0; i < count; i++){
+            if(!pinned[i] && ((width[i] * scale) >> 15) < minPw){ pinned[i] = 1; changed = 1; }
+        }
+        if(!changed) break;
+    }
+    *ontimeScale = scale;
+}
 
 /** @brief Debug flag for print throttling (used in simulator mode) */
 uint32_t IsOkToPrint = 0;
@@ -256,24 +395,6 @@ CY_ISR(SigGen_PulseTimerISR){
 }
 
 /**
- * @brief Parameter change callback for siggen configuration
- *
- * Recalculates derived parameters when siggen settings change:
- * - SigGen_minOt: minimum on-time threshold = max_tr_pw * SigGen_minOtOffset%
- *
- * @param params Parameter table (unused)
- * @param index Index of changed parameter (unused)
- * @param handle Terminal handle for error messages (unused)
- * @return pdPASS always (changes always accepted)
- */
-uint8_t callback_siggen(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle){
-    //update minimum OT parameter
-    SigGen_minOt = (configuration.max_tr_pw * configuration.SigGen_minOtOffset) / 100;
-    
-    return pdPASS;
-}
-
-/**
  * @brief Initialize signal generator subsystem
  *
  * Performs one-time setup:
@@ -328,8 +449,8 @@ uint32_t SigGen_getCurrDuty(){
     
     //calculate dutycycle of every voice and add it to the total dutycycle
     for(uint32_t currVoice = 0; currVoice < SIGGEN_VOICECOUNT; currVoice++){
-        if(!taskData->voice[currVoice].enabled) continue;
-        
+        if(!taskData->voice[currVoice].enabled || SigGen_burstDone(&taskData->voice[currVoice])) continue;
+
         //dutycycle = frequency * pulseWidth; pulsewidth calculation from volume already takes the master volume into account
         
         //scale to correct for the error from A: microseconds to seconds of OT, B: 10ths of a hertz to hertz in the frequency and C: a multiply by 100 for returning percent instead of 0-1
@@ -370,7 +491,7 @@ uint32_t SigGen_getPeakPulseWidth(){
     uint32_t peak = 0;
     if(taskData == NULL) return 0;
     for(uint32_t currVoice = 0; currVoice < SIGGEN_VOICECOUNT; currVoice++){
-        if(!taskData->voice[currVoice].enabled) continue;
+        if(!taskData->voice[currVoice].enabled || SigGen_burstDone(&taskData->voice[currVoice])) continue;
         if(taskData->voice[currVoice].limitedPulseWidth_us > 0){
             uint32_t width = (uint32_t)taskData->voice[currVoice].limitedPulseWidth_us;
             if(width > peak) peak = width;
@@ -462,13 +583,14 @@ uint8_t divder = 0xff;
  * @param volume Volume (0-INT16_MAX), scaled by master volume
  * @param frequencyTenths Frequency in tenths of Hz (e.g., 4400 = 440.0 Hz)
  * @param noiseAmplitude White noise amplitude (0 = disabled, >0 = noise waveform)
+ * @param noiseDepth Scale of the noise's random period offset, Q15 (SIGGEN_NOISE_DEPTH_FULL = as noiseAmplitude gives it)
  * @param burstOn_us Burst on-time in microseconds (0 = no burst)
  * @param burstOff_us Burst off-time in microseconds
  *
  * @note All public voice setters (VMS/SID/TR) call this function
  * @note Noise mode change triggers voicesToEradicate flag to clear stale pulses
  */
-static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude, int32_t burstOn_us, int32_t burstOff_us){
+static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude, int32_t noiseDepth, int32_t burstOn_us, int32_t burstOff_us){
     IsOkToPrint = 1;
     
     //if(--divder == 0) TERM_printDebug(min_handle[1], "set voice freq=%d, ontime=%d\r\n", frequencyTenths, pulseWidth);
@@ -478,8 +600,9 @@ static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t puls
     
     //is the voice switching on?
     if(!taskData->voice[voice].enabled && willBeOn){
-        //yes => reset the timebase for the note
-        taskData->voice[voice].counter = 0;
+        //yes => reset the timebase for the note. Not with a pulse-counted burst: there the counter holds the time until
+        //the voice may fire again (switching off and on must not shorten the time to the voice's last pulse)
+        if(!taskData->voice[voice].pulseBurstUsed) taskData->voice[voice].counter = 0;
         if(configuration.is_qcw && synthMode != SYNTH_TR){
             qcw_cmd_midi_pulse(volume, frequencyTenths);   
         }
@@ -512,6 +635,7 @@ static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t puls
     }else{
         taskData->voice[voice].noiseAmplitude = noiseAmplitude;
     }
+    taskData->voice[voice].noiseDepth = noiseDepth;
     
     //is burst on?
     if(burstOff_us > 0){
@@ -542,19 +666,19 @@ static void SigGen_setVoiceParams(uint32_t voice, uint32_t enabled, int32_t puls
  * - Formula: OT_us = ((pulseWidth * max_tr_duty * 100 / max_tr_pw) * 100) / frequencyTenths
  *
  * Adjustments:
- * - Noise mode: OT *= 1.5 (compensate for duty reduction)
- * - Min clamp: SigGen_minOt (calculated from max_tr_pw * SigGen_minOtOffset%)
+ * - Noise mode: OT *= 1 + 0.5 x noise depth (x1.5 at full depth, compensate for duty reduction)
+ * - Min clamp: min_music_pw if pulseWidth > 0 (see SigGen_musicMinPw)
  * - Max clamp: max_tr_pw
  *
  * @param pulseWidth Input pulse width slider value (microseconds)
  * @param frequencyTenths Frequency in tenths of Hz (e.g., 4400 = 440.0 Hz)
- * @param noiseOn 1 if noise waveform active (increases OT by 50%), 0 otherwise
+ * @param noiseDepth Noise depth, Q15 (SIGGEN_NOISE_DEPTH_FULL: OT +50 %, half of it: +25 %), 0 = no noise
  * @return Calculated on-time in microseconds, or 0 if frequency out of range
  *
  * @note Frequency range: 0.1 Hz to 20 kHz (frequencyTenths 1-200000)
  * @note Used by VMS and SID modes to maintain consistent duty cycle across frequency range
  */
-static uint32_t getFixedDutyOntime(int32_t pulseWidth, int32_t frequencyTenths, uint32_t noiseOn){
+static uint32_t getFixedDutyOntime(int32_t pulseWidth, int32_t frequencyTenths, uint32_t noiseDepth){
     //check for maximum frequency
     if(frequencyTenths > 200000 || frequencyTenths == 0) return 0;
     if(configuration.max_tr_pw == 0) return 0;
@@ -585,10 +709,12 @@ static uint32_t getFixedDutyOntime(int32_t pulseWidth, int32_t frequencyTenths, 
     int32_t targetOt_us = ((((pulseWidth * configuration.max_tr_duty * 100) / (configuration.max_tr_pw)) * 100) / frequencyTenths);
     
     
-    if(noiseOn) targetOt_us = ((targetOt_us * 3) >> 1);
+    //noise: +50 % at full depth (exactly the old (OT * 3) >> 1), less with a smaller depth
+    if(noiseDepth > 0) targetOt_us += (int32_t)(((int64_t)(targetOt_us >> 1) * noiseDepth) >> 15);
     
-    if(targetOt_us < SigGen_minOt) targetOt_us = SigGen_minOt;
-    
+    //min_music_pw: a sounding note gets no shorter pulse (one with ontime 0 stays silent); max_tr_pw still wins below
+    if(pulseWidth > 0 && targetOt_us < (int32_t)configuration.min_music_pw) targetOt_us = configuration.min_music_pw;
+
     //TODO perhaps start reducing this as we approach a very low volume?
     
     //would that exceed the maximum pw?
@@ -621,7 +747,18 @@ static uint32_t getFixedDutyOntime(int32_t pulseWidth, int32_t frequencyTenths, 
 void SigGen_setVoiceVMS(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude, int32_t burstOn_us, int32_t burstOff_us){
     if(synthMode != SYNTH_MIDI) return;
     
-    SigGen_setVoiceParams(voice, enabled, getFixedDutyOntime(pulseWidth, frequencyTenths, noiseAmplitude > 0), volume, frequencyTenths, noiseAmplitude, burstOn_us, burstOff_us);
+    uint32_t noiseDepth = (noiseAmplitude > 0 && voice < SIGGEN_VOICECOUNT) ? SigGen_vmsNoiseDepth[voice] : 0;
+    SigGen_setVoiceParams(voice, enabled, getFixedDutyOntime(pulseWidth, frequencyTenths, noiseDepth), volume, frequencyTenths, noiseAmplitude, noiseDepth, burstOn_us, burstOff_us);
+}
+
+/**
+ * @brief Depth of a VMS voice's noise (VMS noise percentage), used by its next SigGen_setVoiceVMS() calls
+ * @param voice Voice index (0-5)
+ * @param depth 0..SIGGEN_NOISE_DEPTH_FULL (Q15), larger = full
+ */
+void SigGen_setNoiseDepthVMS(uint32_t voice, uint32_t depth){
+    if(voice >= SIGGEN_VOICECOUNT) return;
+    SigGen_vmsNoiseDepth[voice] = (depth > SIGGEN_NOISE_DEPTH_FULL) ? SIGGEN_NOISE_DEPTH_FULL : depth;
 }
 /**
  * @brief Set VMS hypervoice parameters - public wrapper
@@ -636,6 +773,72 @@ void SigGen_setVoiceVMS(uint32_t voice, uint32_t enabled, int32_t pulseWidth, in
 void SigGen_setHyperVoiceVMS(uint32_t voice, uint32_t count, uint32_t pulseWidth, uint32_t volume, uint32_t phase){
     if(synthMode != SYNTH_MIDI) return;
     SigGen_setHyperVoiceParams(voice, count, getFixedDutyOntime(pulseWidth, taskData->voice[voice].frequencyTenths, 0), volume, phase);
+}
+
+/**
+ * @brief Set the pulse-counted burst of a voice (internal helper, see SigGen_setBurstVMS)
+ *
+ * Only the count changes: the voice's counter keeps the time to its next pulse slot. A voice whose burst was over
+ * counted that down to 0 one period after its last pulse (SigGen_burstElapse), so a new burst (or burst off) starts
+ * no sooner than that, however fast it is written again.
+ *
+ * @param voice Voice index (0-5)
+ * @param pulses Main pulses per burst (0 = off, continuous)
+ */
+static void SigGen_setBurstParams(uint32_t voice, uint32_t pulses){
+    if(voice >= SIGGEN_VOICECOUNT) return;
+    if(pulses > INT32_MAX) pulses = INT32_MAX;
+
+    //SigGen_task has the higher priority: it must not see the new length with the old count
+    taskENTER_CRITICAL();
+    taskData->voice[voice].pulseBurstUsed = 1;
+    taskData->voice[voice].pulseBurstLength = (int32_t)pulses;
+    taskData->voice[voice].pulseBurstLeft = (int32_t)pulses;
+    taskEXIT_CRITICAL();
+
+    //a voice that was quiet counts for the duty and the voice count again (and its counter is limited to its period)
+    SigGen_limit();
+}
+
+/**
+ * @brief Set VMS pulse-counted burst - public wrapper
+ * @param voice Voice index (0-5)
+ * @param pulses Main pulses per burst (0 = off, continuous)
+ *
+ * @note Rejects calls if synthMode != SYNTH_MIDI
+ */
+void SigGen_setBurstVMS(uint32_t voice, uint32_t pulses){
+    if(synthMode != SYNTH_MIDI) return;
+    SigGen_setBurstParams(voice, pulses);
+}
+
+/**
+ * @brief State of a voice's pulse-counted burst (see SigGen_setBurstVMS)
+ * @param voice Voice index (0-5)
+ * @return SIGGEN_BURST_NONE (burst off), SIGGEN_BURST_RUNNING (pulses still to fire, HyperVoice pulse included) or
+ *         SIGGEN_BURST_OVER (the voice is quiet)
+ */
+uint32_t SigGen_getBurstState(uint32_t voice){
+    if(taskData == NULL || voice >= SIGGEN_VOICECOUNT) return SIGGEN_BURST_NONE;
+    volatile SigGen_voiceData_t * v = &taskData->voice[voice];
+    if(v->pulseBurstLength == 0) return SIGGEN_BURST_NONE;
+    return SigGen_burstDone(v) ? SIGGEN_BURST_OVER : SIGGEN_BURST_RUNNING;
+}
+
+/**
+ * @brief Clear the pulse-counted burst of a VMS voice for a new note (burst off, the note starts its timebase anew)
+ * @param voice Voice index (0-5)
+ *
+ * @note Rejects calls if synthMode != SYNTH_MIDI
+ */
+void SigGen_clearBurstVMS(uint32_t voice){
+    if(synthMode != SYNTH_MIDI || voice >= SIGGEN_VOICECOUNT) return;
+    taskENTER_CRITICAL();
+    taskData->voice[voice].pulseBurstUsed = 0;
+    taskData->voice[voice].pulseBurstLength = 0;
+    taskData->voice[voice].pulseBurstLeft = 0;
+    taskData->voice[voice].counter = 0;
+    taskEXIT_CRITICAL();
 }
 
 /**
@@ -655,7 +858,9 @@ void SigGen_setHyperVoiceVMS(uint32_t voice, uint32_t count, uint32_t pulseWidth
  */
 void SigGen_setVoiceSID(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude){
     if(synthMode != SYNTH_SID) return;
-    SigGen_setVoiceParams(voice, enabled, getFixedDutyOntime(pulseWidth, frequencyTenths, noiseAmplitude > 0), volume, frequencyTenths, noiseAmplitude, 0, 0);
+    //SID noise has no level: full depth, as before
+    uint32_t noiseDepth = (noiseAmplitude > 0) ? SIGGEN_NOISE_DEPTH_FULL : 0;
+    SigGen_setVoiceParams(voice, enabled, getFixedDutyOntime(pulseWidth, frequencyTenths, noiseDepth), volume, frequencyTenths, noiseAmplitude, noiseDepth, 0, 0);
 }
 
 /**
@@ -693,7 +898,7 @@ void SigGen_setVoiceTR(uint32_t enabled, int32_t pulseWidth, int32_t volume, int
     if(synthMode != SYNTH_TR) return;
     
     //TR mode always uses voice 0 without noise
-    SigGen_setVoiceParams(0, enabled, pulseWidth, volume, frequencyTenths, 0, burstOn_us, burstOff_us);
+    SigGen_setVoiceParams(0, enabled, pulseWidth, volume, frequencyTenths, 0, 0, burstOn_us, burstOff_us);
 }
 
 /**
@@ -703,6 +908,7 @@ void SigGen_setVoiceTR(uint32_t enabled, int32_t pulseWidth, int32_t volume, int
  * 1. Calculate current duty cycle via SigGen_getCurrDuty()
  * 2. Determine max duty (max_tr_duty/10, scaled by DutyCompressor maxDutyOffset if not TR mode)
  * 3. If currDuty > maxDuty, calculate scale-down factor: ontimeScale = (maxDuty * MAX_VOL) / currDuty
+ *    (with min_music_pw > 0 worked out by SigGen_limitMinPw instead)
  * 4. For each voice:
  *    - Scale limitedPulseWidth_us by ontimeScale and Comp_getGain()
  *    - Scale limitedHpvPulseWidth_us similarly if hypervoice active
@@ -734,8 +940,8 @@ void SigGen_limit(){
     //make sure the value isn't too high
     if(maxDuty > 99) maxDuty = 99;
 
-    //The grid/fuse limiter can only reduce the configured duty limit.
-    maxDuty = (maxDuty * grid_regulator_get_scale()) / 1000;
+    //The grid/fuse limiter turns the current down, not the duty (SigGen_queuePulse); only its trip stops the output.
+    if(grid_regulator_is_tripped()) maxDuty = 0;
     
     /* about the scaling (I admit this is weird):
      * 
@@ -760,13 +966,20 @@ void SigGen_limit(){
         //TODO perhaps add duty limiter active flag?
     }
     
+    //shortest music pulse (min_music_pw): neither the compressor's gain (unless it is 0) nor the duty limit takes a
+    //sounding pulse below it as long as the limit can be held with the longer pulses; the limit is worked out again
+    //with it (SigGen_limitMinPw, in ppm, the limit a whole percent like maxDuty). Not when the output is to stop
+    uint32_t minPw = (Comp_getGain() > 0) ? SigGen_musicMinPw() : 0;
+    uint32_t minPwLimited = 0;
+    if(minPw > 0 && ontimeScale > 0) SigGen_limitMinPw(minPw, maxDuty * 10000, &ontimeScale, &minPwLimited);
+    
     //reset active voice count
     tt.n.midi_voices.value = 0;
     
     //TODO evaluate if this is thread safe, if not make it so (as requested by the captain)
     for(uint32_t currVoice = 0; currVoice < SIGGEN_VOICECOUNT; currVoice++){
-        //if a voice is disabled we don't need to change anything
-        if(!taskData->voice[currVoice].enabled){ 
+        //if a voice is disabled (or its pulse-counted burst is over) we don't need to change anything
+        if(!taskData->voice[currVoice].enabled || SigGen_burstDone(&taskData->voice[currVoice])){
             taskData->voice[currVoice].limitedEnabled = 0;
             continue;
         }
@@ -775,6 +988,7 @@ void SigGen_limit(){
         uint32_t onTime = taskData->voice[currVoice].pulseWidth_us;
         onTime = (onTime * ontimeScale) >> 15;
         if(Comp_getGain() != COMP_UNITYGAIN) onTime = (onTime * Comp_getGain()) >> 15;
+        if(taskData->voice[currVoice].pulseWidth_us > 0 && onTime < minPwLimited) onTime = minPwLimited;
         taskData->voice[currVoice].limitedPulseWidth_us = onTime;
         taskData->voice[currVoice].limitedPeriod = taskData->voice[currVoice].period;
         
@@ -786,6 +1000,7 @@ void SigGen_limit(){
             onTime = taskData->voice[currVoice].hpvPulseWidth_us;
             onTime = (onTime * ontimeScale) >> 15;
             if(Comp_getGain() != COMP_UNITYGAIN) onTime = (onTime * Comp_getGain()) >> 15;
+            if(taskData->voice[currVoice].hpvPulseWidth_us > 0 && onTime < minPwLimited) onTime = minPwLimited;
             taskData->voice[currVoice].limitedHpvPulseWidth_us = onTime;
             
             taskData->voice[currVoice].limitedHpvCount = taskData->voice[currVoice].hpvCount;
@@ -920,8 +1135,13 @@ void SigGen_killAudio(){
         taskData->voice[currVoice].limitedEnabled = 0;
         taskData->voice[currVoice].hpvCount = 0;
         taskData->voice[currVoice].limitedHpvCount = 0;
+        //no voice keeps a pulse-counted burst (a mode switch hands the voices to TR/SID)
+        taskData->voice[currVoice].pulseBurstUsed = 0;
+        taskData->voice[currVoice].pulseBurstLength = 0;
+        taskData->voice[currVoice].pulseBurstLeft = 0;
     }
-    
+    SigGen_burstHoldoff_us = 0;
+
     //kill the timer
     SigGen_stopTimer();
     
@@ -961,6 +1181,18 @@ uint8_t SigGen_queuePulse(SigGen_pulseData_t* pulse) {
     raw_pulse.period = SIGGEN_US_TO_PERIOD_COUNT(pulse->period);
     raw_pulse.onTime = SIGGEN_US_TO_OT_COUNT(pulse->onTime);
     raw_pulse.current = SIGGEN_VOLUME_TO_CURRENT_DAC_VALUE(pulse->current);
+
+    //grid limiter: the volume maps onto min_tr_current .. the lowered top instead (same timing and ontime, less current)
+    uint32_t gridScale = grid_regulator_get_scale();
+    if(gridScale < 1000 && raw_pulse.current > 0){
+        int32_t cap = grid_regulator_cap_dac();
+        int32_t volume = pulse->current > INT16_MAX ? INT16_MAX : pulse->current;
+        int32_t dac = params.min_tr_cl_dac_val + ((volume * (cap - params.min_tr_cl_dac_val)) >> 15);
+        if(dac > cap) dac = cap;
+        //a pulse that would have been fired stays a pulse (0 skips it)
+        if(dac < 1) dac = 1;
+        raw_pulse.current = dac;
+    }
 
     //write it into the buffer
     if(RingBuffer_write(taskData->pulseBuffer, (void*)&raw_pulse, 1, 0) != 1){
@@ -1065,6 +1297,7 @@ static void SigGen_overlayPulse(SigGen_pulseData_t * pulse, int32_t newVolume, i
  *
  * Noise mode:
  * - Randomizes pulse timing: counter += rand() % noiseAmplitude
+ *   (the offset scaled by noiseDepth, the VMS noise percentage)
  * - Creates white noise waveform effect
  *
  * Burst mode:
@@ -1111,34 +1344,48 @@ static void SigGen_task(void * callData){
                 //if we are in TR mode then only voice 1 is active and all others can be ignored
                 if(synthMode == SYNTH_TR && currVoice >= 1) break;
 
+                //pulse-counted burst: a voice whose burst is over takes no part, one that fired its last main pulse only
+                //waits for its HyperVoice pulse, and one that starts again fires no sooner than the end of the holdoff of
+                //the last queued pulse (nor at the time of that pulse: the ISR drops a period of 0)
+                uint32_t voiceRuns = SigGen_voiceRuns(&data->voice[currVoice]);
+                int32_t mainCounter = data->voice[currVoice].counter;
+                if(voiceRuns && data->voice[currVoice].pulseBurstUsed){
+                    if(SigGen_burstMainOff(&data->voice[currVoice])){
+                        mainCounter = INT_MAX;
+                    }else{
+                        int32_t earliest = (SigGen_burstHoldoff_us > SIGGEN_BURST_MIN_PERIOD_us) ? SigGen_burstHoldoff_us : SIGGEN_BURST_MIN_PERIOD_us;
+                        if(mainCounter < earliest) data->voice[currVoice].counter = mainCounter = earliest;
+                    }
+                }
+
                 //if no other enabled voice was found so far, then the current one is the one with the lowest remaining time. But only if it is enabled
                 if(nextVoice == 0xffff){
-                    if(data->voice[currVoice].limitedEnabled && data->voice[currVoice].limitedPulseWidth_us != 0){
+                    if(voiceRuns && data->voice[currVoice].limitedPulseWidth_us != 0){
                         nextVoice = currVoice;
-                        
+
                         //will the next pulse be a hypervoice pulse or not?
-                        if(data->voice[currVoice].currHPVDivider == 0 && data->voice[currVoice].currHPVCounter < data->voice[currVoice].counter){
+                        if(data->voice[currVoice].currHPVDivider == 0 && data->voice[currVoice].currHPVCounter < mainCounter){
                             //yes, set the timeToNextPulse to the hpv counter
                             nextPulse.period = data->voice[currVoice].currHPVCounter;
                         }else{
                             //no set it to the normal counter
-                            nextPulse.period = data->voice[currVoice].counter;
+                            nextPulse.period = mainCounter;
                         }
                     }
 
-                //is the current voice's timer expiring sooner than that of the current nextVoice? 
+                //is the current voice's timer expiring sooner than that of the current nextVoice?
                 }else{
-                    if(data->voice[currVoice].limitedEnabled && data->voice[currVoice].limitedPulseWidth_us != 0){
-                        if((data->voice[currVoice].counter < nextPulse.period) || (data->voice[currVoice].currHPVDivider == 0 && data->voice[currVoice].currHPVCounter < nextPulse.period)){
+                    if(voiceRuns && data->voice[currVoice].limitedPulseWidth_us != 0){
+                        if((mainCounter < nextPulse.period) || (data->voice[currVoice].currHPVDivider == 0 && data->voice[currVoice].currHPVCounter < nextPulse.period)){
                             nextVoice = currVoice;
 
                             //will the next pulse be a hypervoice pulse or not?
-                            if(data->voice[currVoice].currHPVDivider == 0 && data->voice[currVoice].currHPVCounter < data->voice[currVoice].counter){
+                            if(data->voice[currVoice].currHPVDivider == 0 && data->voice[currVoice].currHPVCounter < mainCounter){
                                 //yes, set the timeToNextPulse to the hpv counter
                                 nextPulse.period = data->voice[currVoice].currHPVCounter;
                             }else{
                                 //no set it to the normal counter
-                                nextPulse.period = data->voice[currVoice].counter;
+                                nextPulse.period = mainCounter;
                             }
                         }
                     }
@@ -1148,7 +1395,14 @@ static void SigGen_task(void * callData){
                 data->voice[currVoice].alreadyTriggered = 0;
             }
             
-            if(nextVoice == 0xffff){ 
+            if(nextVoice == 0xffff){
+                //pulse-counted burst: once the queue has run out (output idle) real time goes on without queued pulses.
+                //Voices waiting for their next pulse slot count down one tick until the next run
+                if(!SigGen_isTimerRunning() && RingBuffer_getDataCount(data->pulseBuffer) == 0){
+                    SigGen_burstHoldoff_us = 0;
+                    for(uint32_t currVoice = 0; currVoice < SIGGEN_VOICECOUNT; currVoice++) SigGen_burstElapse(&data->voice[currVoice], SIGGEN_BURST_IDLE_TICK_us);
+                }
+
                 //if no voice is enabled we can just break out of the loop as no more data can be generated anyway
                 break;
             }
@@ -1168,18 +1422,22 @@ static void SigGen_task(void * callData){
                 //if we are in TR mode then only voice 1 is active and all others can be ignored
                 if(synthMode == SYNTH_TR && currVoice >= 1) break;
                 
-                if(data->voice[currVoice].limitedEnabled){ 
+                if(SigGen_voiceRuns(&data->voice[currVoice])){
                     //decrement frequency timer
                     data->voice[currVoice].counter -= nextPulse.period;
-                    
+
+                    //pulse-counted burst after its last main pulse: no main pulse, the counter stops at 0 (its next slot is due)
+                    uint32_t mainOff = SigGen_burstMainOff(&data->voice[currVoice]);
+                    if(mainOff && data->voice[currVoice].counter < 0) data->voice[currVoice].counter = 0;
+
                     //decrement burst timer if burst is active
                     if(data->voice[currVoice].burstPeriod != 0) data->voice[currVoice].burstCounter -= nextPulse.period;
-                    
+
                     //decrement hpv timer if hpv is active
                     if(data->voice[currVoice].currHPVDivider == 0) data->voice[currVoice].currHPVCounter -= nextPulse.period;
 
                     //check if a pulse needs to be sent because this timer expired (turned to 0)
-                    if(data->voice[currVoice].counter <= 0){ 
+                    if(!mainOff && data->voice[currVoice].counter <= 0){
                         //reset the counter. If noise is enabled we add a random offset to this
                         
                         //first make sure that the period is actually large enough to get the counter positive again
@@ -1197,15 +1455,18 @@ static void SigGen_task(void * callData){
                             //limit frequency change to 0.5-2.0x fBase or whatever noise Amplitude is set to
                             int32_t noiseLimit = (data->voice[currVoice].noiseAmplitude > data->voice[currVoice].limitedPeriod) ? data->voice[currVoice].limitedPeriod : data->voice[currVoice].noiseAmplitude;
                             randomizer = (randomizer & noiseLimit) - (noiseLimit>>1);
+                            //VMS noise percentage: the offset scaled by the depth (the same random numbers, so full depth is as before)
+                            if(data->voice[currVoice].noiseDepth < SIGGEN_NOISE_DEPTH_FULL) randomizer = (int32_t)(((int64_t)randomizer * data->voice[currVoice].noiseDepth) >> 15);
                             if(abs(randomizer) < data->voice[currVoice].counter) data->voice[currVoice].counter += randomizer;
                         }  //TODO verify use of "&" as randomizer scaling
 
                         //overlay current pulse
                         SigGen_overlayPulse(&nextPulse, data->voice[currVoice].pulseVolume, data->voice[currVoice].limitedPulseWidth_us);
+                        SigGen_burstCount(&data->voice[currVoice]);
 
                         //block timer for this iteration
                         data->voice[currVoice].alreadyTriggered = 1;
-                        
+
                         //update HPV divider if it is enabled
                         if(data->voice[currVoice].limitedHpvCount != 0 && !data->voice[currVoice].noiseAmplitude){
                             
@@ -1248,6 +1509,9 @@ static void SigGen_task(void * callData){
                     }
 
                     configASSERT(data->voice[currVoice].counter >= 0);
+                }else{
+                    //a pulse-counted burst voice that is quiet (burst over, or switched off) counts down to its next slot
+                    SigGen_burstElapse(&data->voice[currVoice], nextPulse.period);
                 }
             }
             
@@ -1260,9 +1524,10 @@ static void SigGen_task(void * callData){
                 
                 int32_t currentMinimumPeriod = (nextPulse.onTime + param.offtime);
                 
-                if(data->voice[currVoice].limitedEnabled){ 
-                    //would the note pulse occur within the pulse or during the holdoff time after it?
-                    if(data->voice[currVoice].counter < currentMinimumPeriod){ 
+                if(SigGen_voiceRuns(&data->voice[currVoice])){
+                    //would the note pulse occur within the pulse or during the holdoff time after it? (not after the last
+                    //main pulse of a pulse-counted burst)
+                    if(!SigGen_burstMainOff(&data->voice[currVoice]) && data->voice[currVoice].counter < currentMinimumPeriod){
                         
                         data->voice[currVoice].counter += data->voice[currVoice].limitedPeriod;
                         
@@ -1272,6 +1537,8 @@ static void SigGen_task(void * callData){
                             //limit frequency change to 0.5-2.0x fBase or whatever noise Amplitude is set to
                             int32_t noiseLimit = (data->voice[currVoice].noiseAmplitude > data->voice[currVoice].limitedPeriod) ? data->voice[currVoice].limitedPeriod : data->voice[currVoice].noiseAmplitude;
                             randomizer = (randomizer & noiseLimit) - (noiseLimit>>1);
+                            //VMS noise percentage: the offset scaled by the depth (the same random numbers, so full depth is as before)
+                            if(data->voice[currVoice].noiseDepth < SIGGEN_NOISE_DEPTH_FULL) randomizer = (int32_t)(((int64_t)randomizer * data->voice[currVoice].noiseDepth) >> 15);
                             if(abs(randomizer) < data->voice[currVoice].counter) data->voice[currVoice].counter += randomizer;
                         }  //TODO verify use of "&" as randomizer scaling
                         
@@ -1279,6 +1546,7 @@ static void SigGen_task(void * callData){
                         if(!data->voice[currVoice].alreadyTriggered){
                             //overlay current pulse
                             SigGen_overlayPulse(&nextPulse, data->voice[currVoice].pulseVolume, data->voice[currVoice].limitedPulseWidth_us);
+                            SigGen_burstCount(&data->voice[currVoice]);
 
                             //block timer for this iteration
                             data->voice[currVoice].alreadyTriggered = 1;
@@ -1341,6 +1609,13 @@ static void SigGen_task(void * callData){
                 
                 //theoretically it might be cleverer to continue; here, but that could create a situation where we get stuck in this loop, so break instead
                 break;
+            }
+
+            //pulse-counted burst: ontime plus holdoff of the last real pulse still to go at the new end of the queue
+            if(nextPulse.onTime > 0){
+                SigGen_burstHoldoff_us = nextPulse.onTime + param.offtime;
+            }else{
+                SigGen_burstHoldoff_us = (SigGen_burstHoldoff_us > nextPulse.period) ? SigGen_burstHoldoff_us - nextPulse.period : 0;
             }
         }
         

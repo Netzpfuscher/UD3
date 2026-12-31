@@ -31,9 +31,27 @@ const char *units[]={
     "kW",
     "RPM",
     "%",
-    "mV"
+    "mV",
+    "kHz"
     
 };
+
+const char *tt_unit_text(uint8_t unit) {
+	switch (unit) {
+		case TT_UNIT_V: return "V";
+		case TT_UNIT_A: return "A";
+		case TT_UNIT_W: return "W";
+		case TT_UNIT_Hz: return "Hz";
+		/* UTF-8 degree sign; the wire format carries arbitrary UTF-8 strings. */
+		case TT_UNIT_C: return "\xC2\xB0" "C";
+		case TT_UNIT_kW: return "kW";
+		case TT_UNIT_RPM: return "RPM";
+		case TT_UNIT_PERCENT: return "%";
+		case TT_UNIT_mV: return "mV";
+		case TT_UNIT_kHz: return "kHz";
+		default: return "";
+	}
+}
 
 void send_gauge(uint8_t gauge, int16_t val, TERMINAL_HANDLE * handle){
     gaugebuf[3]=gauge;
@@ -226,8 +244,16 @@ void send_event(ALARMS *alm, TERMINAL_HANDLE * handle){
     buf[2] = TT_EVENT;
     if(alm->value==ALM_NO_VALUE){
         buf[1] = snprintf((char*)&buf[3],sizeof(buf)-3,"%u;%u;%s;NULL",alm->alarm_level,alm->timestamp,alm->message)+1;
+    }else if(alm->divider <= 1 && alm->unit == TT_UNIT_NONE){
+        buf[1] = snprintf((char*)&buf[3],sizeof(buf)-3,"%u;%u;%s;%li",alm->alarm_level,alm->timestamp,alm->message,(long)(int32_t)alm->value)+1;
     }else{
-        buf[1] = snprintf((char*)&buf[3],sizeof(buf)-3,"%u;%u;%s;%u",alm->alarm_level,alm->timestamp,alm->message,alm->value)+1;
+        /*
+         * Scaled value as decimal text plus a fifth field with the unit: "2;1234;NTC: ...;53.2;°C". Older Teslaterm
+         * versions read only the first four fields and the whole part of the value (53); newer ones the rest too.
+         */
+        char value[16];
+        alarm_format_value(value, sizeof(value), alm);
+        buf[1] = snprintf((char*)&buf[3],sizeof(buf)-3,"%u;%u;%s;%s;%s",alm->alarm_level,alm->timestamp,alm->message,value,tt_unit_text(alm->unit))+1;
     }
     ttprintb(buf,buf[1]+2);
 }

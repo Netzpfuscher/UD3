@@ -42,6 +42,10 @@
 #define MIDI_CC_NRPN_LSB               0x62 //!< Non-Registered Parameter Number LSB
 #define MIDI_CC_SUSTAIN_PEDAL          0x40 //!< Sustain pedal (damper)
 #define MIDI_CC_DAMPER_PEDAL           0x43 //!< Soft pedal
+#define MIDI_CC_MODULATION             0x01 //!< Modulation wheel
+#define MIDI_CC_EXPRESSION             0x0B //!< Expression
+#define MIDI_CC_PORTAMENTO_SWITCH      0x41 //!< Portamento on/off pedal
+#define MIDI_CC_SOSTENUTO_PEDAL        0x42 //!< Sostenuto pedal
 #define MIDI_CC_NRPN_MSB               0x63 //!< Non-Registered Parameter Number MSB
 #define MIDI_CC_DATA_FINE              0x26 //!< Data entry LSB
 #define MIDI_CC_DATA_COARSE            0x06 //!< Data entry MSB
@@ -51,6 +55,14 @@
 
 #define MIDI_CHANNELCOUNT 16      //!< Number of MIDI channels
 #define MIDI_VOLUME_MAX 0x7f      //!< Maximum MIDI volume value (127)
+/** @name Note-on velocity gain
+ * x1.27, clipped at 127: velocity 100, where most files play, is full volume. For every MIDI note whatever its source,
+ * not for SID. NUM = DEN = no gain (then set the feature midi_vel_gain in version.h to 0 too)
+ * @{
+ */
+#define MIDI_VELOCITY_GAIN_NUM 127
+#define MIDI_VELOCITY_GAIN_DEN 100
+/** @} */
 #define MIDIPROC_VERSION 1        //!< MIDI processor version
 
 /** @name Frequency Scaler Macros
@@ -91,6 +103,7 @@ typedef struct {
 	uint32_t stereoVolume; //!< Stereo-adjusted volume (cached for speed)
 
 	uint8_t programm; //!< Current program/patch number
+	uint32_t sustainUpTime; //!< When the sustain pedal (CC 64) last went up (ms tick)
 } MidiChannelDescriptor_t;
 
 /**
@@ -129,6 +142,16 @@ void MidiProc_setStereoConfig(uint32_t stereoPosition, uint32_t stereoWidth, uin
  * @return Frequency in decihertz (dHz, 1/10 Hz)
  */
 uint32_t MidiProcessor_noteToFrequency_dHz(uint32_t note);
+
+/**
+ * @brief Reset All Controllers (CC 121) for one channel, as in MIDI RP-015
+ *
+ * Modulation 0, expression 127, pedals (CC 64-67) up, RPN/NRPN null, pitch bend centre. Notes, program, volume, pan,
+ * portamento time and the RPN values stay; other channels are not touched.
+ *
+ * @param channel MIDI channel (0-15)
+ */
+void MidiProcessor_resetControllers(uint32_t channel);
 
 /**
  * @brief Process incoming MIDI command
@@ -179,10 +202,10 @@ uint32_t MidiProcessor_getVolume(uint32_t channel);
 /**
  * @brief Get damper pedal volume effect
  *
- * Returns reduced volume (0xd3) if damper pedal is pressed, otherwise full volume.
+ * Returns reduced volume (76 = 60 %) if damper pedal (CC 67) is pressed, otherwise full volume.
  *
  * @param channel MIDI channel number (0-15)
- * @return Volume scaling factor (0xd3 or 0x7f)
+ * @return Volume scaling factor of MIDI_VOLUME_MAX (76 or 0x7f)
  */
 uint32_t MidiProcessor_getDamperVolume(uint32_t channel);
 
@@ -196,6 +219,14 @@ uint32_t MidiProcessor_getDamperVolume(uint32_t channel);
  * @return Pitch bend factor (fixed-point, neutral = 8192)
  */
 uint32_t MidiProcessor_getBendFactor(uint32_t channel);
+
+/**
+ * @brief When the sustain pedal (CC 64) of a channel last went up
+ *
+ * @param channel MIDI channel number (0-15)
+ * @return ms tick of the last change from down (64 and up) to up, 0 if never
+ */
+uint32_t MidiProcessor_getSustainUpTime(uint32_t channel);
 
 /**
  * @brief Set last played frequency for channel

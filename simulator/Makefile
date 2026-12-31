@@ -9,6 +9,10 @@ FREERTOS_DIR := $(abspath $(FREERTOS_DIR_REL))
 CORE_DIR_REL := ../common
 CORE_DIR := $(abspath $(CORE_DIR_REL))
 
+# Version information from git (common/ud3core/version_gen.h, version_time.h), written before anything is compiled.
+# Never fails the build. UD3_RELEASE_BUILD=1 / UD3_FAKE_* change it (see tools/version/gen_version.sh).
+VERSION_GEN := $(shell sh ../tools/version/gen_version.sh 1>&2)
+
 FREERTOS_PLUS_DIR_REL := ../../../FreeRTOS-Plus
 FREERTOS_PLUS_DIR := $(abspath $(FREERTOS_PLUS_DIR_REL))
 
@@ -38,6 +42,7 @@ SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_duty.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_eth_common.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_fault.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_hwGauge.c
+SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_hypervisor.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_midi.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_min.c
 SOURCE_FILES += ${CORE_DIR}/ud3core/tasks/tsk_min_signals.c

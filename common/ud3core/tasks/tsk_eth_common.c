@@ -31,6 +31,7 @@
 #include "tasks/tsk_fault.h"
 #include "clock.h"
 #include "SidFilter.h"
+#include "SidProcessor.h"
 
 typedef struct{
     uint8_t cmd;
@@ -141,6 +142,11 @@ void process_midi(uint8_t* ptr, uint16_t len) {
 
 
 #define SID_BYTES       29
+
+//Late SID frames dropped since the last "old SID frames" alarm, and when that alarm was
+static uint32_t sid_old_dropped = 0;
+static TickType_t sid_old_last_alarm = 0;
+static uint8_t sid_old_alarmed = 0;
 
 #define SID_COMMAND_VOLUME       0
 #define SID_COMMAND_NOISE_VOLUME 1
@@ -290,8 +296,19 @@ void process_min_sid(uint8_t* ptr, uint16_t len) {
         
         int32_t diff = SID_frame.next_frame - l_time;
         if(diff<-1000){
-            alarm_push(ALM_PRIO_WARN,"SID: Old SID frame received", diff);
-        }else{   
+            //Late frames (the link stalled, e.g. resends over Fibernet) come in bursts: one alarm per second at most,
+            //with the number of frames dropped since the last one, instead of one alarm per frame
+            sid_old_dropped++;
+            TickType_t now = xTaskGetTickCount();
+            if(!sid_old_alarmed || (now - sid_old_last_alarm) >= pdMS_TO_TICKS(1000)){
+                alarm_push(ALM_PRIO_WARN,"SID: Old SID frames dropped (link too slow)", (int32_t)sid_old_dropped);
+                sid_old_dropped = 0;
+                sid_old_last_alarm = now;
+                sid_old_alarmed = 1;
+            }
+        }else{
+            //queued after the last flush (SYNTH_CMD_FLUSH, handled by this task too)
+            SID_frame.flushCount = SidProcessor_flushCount;
             xQueueSend(qSID,&SID_frame,0);
         }
         

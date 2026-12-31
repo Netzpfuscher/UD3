@@ -58,3 +58,12 @@ simulator/eeprom.txt
 ##################
 docs/
 /simulator/tests/__pycache__
+
+# Version information written at build time (tools/version/gen_version.*) #
+##########################################################################
+common/ud3core/version_gen.h
+common/ud3core/version_time.h
+common/ud3core/version_gen.h.tmp
+common/ud3core/version_gen.keep
+# output of tools/release.ps1
+/release/

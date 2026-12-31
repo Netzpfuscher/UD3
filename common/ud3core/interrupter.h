@@ -44,14 +44,15 @@
 /* Interrupter control register bit flags */
 
 /** @brief Kill all interrupter output (disable) */
-#define INT_STATUS_BUSY         0b0001
+//status register bit 0 is the net IntReady in TopDesign: 1 = idle (set at the end of a pulse, cleared when one starts)
+#define INT_STATUS_READY         0b0001
 #define INT_STATUS_EXTACTIVE    0b0010
 
 /** @brief Kill all interrupter output (disable) */
 #define INT_KILL_ALL    0b0000
 
 /** @brief Enable interrupter output */
-#define INT_QCW_EN      0b0010
+#define INT_QCW_EN      0b0001
 
 /** @brief Enable interrupter output */
 #define INT_TRIG        0b0010
@@ -72,6 +73,8 @@
 
 /** @brief Safe register values: on for one count (also used after a failed register check) */
 #define INT_SAFE_PERIOD  65000
+/** @brief Shortest soft start time [us]: the load of the start level (TR1_CL_DMA) must be done before the full one */
+#define INT_SOFTSTART_MIN_US 5
 #define INT_SAFE_COMPARE 64999
 
 /* Why interrupter_oneshotRaw() skipped a pulse (interrupter_lastSkipReason) */
@@ -86,6 +89,22 @@
 /** @brief Pulses skipped by the register checks, and why the last one was (INT_SKIP_*) */
 extern volatile uint32_t interrupter_skippedPulses;
 extern volatile uint32_t interrupter_lastSkipReason;
+
+/** @brief 1 while the output is paused for link silence (watchdog 0, tsk_fault.c): the UD3 starts no pulse itself.
+ *  The external input is not affected: it bypasses interrupter_pulse, and nothing here switches it off */
+extern volatile uint8_t interrupter_linkPaused;
+/** @brief Pause the output (timer task): TR and QCW off with their settings kept, notes and SID silenced */
+void interrupter_linkPause(void);
+/** @brief Resume after a link pause (timer task): TR goes on with its settings, the QCW auto-repeat too */
+void interrupter_linkResume(void);
+/** @brief End a link pause for good (kill reset): TR and QCW auto-repeat stay off */
+void interrupter_linkEnd(void);
+/** @brief The host closed its last terminal (watchdog 0 session): TR, QCW repeat, notes and SID stop for good;
+ *  the external input stays on */
+void interrupter_linkHostLeft(void);
+/** @brief Switch the external input on again if it is configured and off (kill reset: the kill bit clears the control
+ *  register and nothing else sets it again) */
+void interrupter_restoreExt(void);
 
 /* DMA Configuration for interrupter parameter updates */
 
@@ -207,6 +226,7 @@ void ramp_control(void);
  * Generates a single transient-mode pulse. Enforces safety limits (max_tr_pw).
  * Volume is scaled to DAC value based on current limit configuration.
  * Does not fire if fault condition exists or external interrupter is active.
+ * Used by the old "tune" command only: no soft start (tuning runs without it).
  */
 void interrupter_oneshot(uint32_t pw, uint32_t vol);
 
@@ -219,6 +239,12 @@ void interrupter_oneshot(uint32_t pw, uint32_t vol);
  * current limit control without scaling. Enforces max_tr_pw limit.
  */
 void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts);
+/** @brief As interrupter_oneshotRaw(), without soft start: both levels are the pulse's limit (tune sweep; tuning runs without soft start) */
+void interrupter_oneshotRawNoSoftStart(uint32_t pw_us, uint32_t dacValue_counts);
+/** @brief Sum of peak^2 [ADC counts^2] * on-time [us] of the pulses since the last call (primary RMS, tsk_duty) */
+uint64_t interrupter_takePrimarySquares(void);
+/** @brief Highest pulse peak [ADC counts] since the last call, 0 if no pulse (grid limiter, tsk_duty) */
+uint32_t interrupter_takePrimaryPeak(void);
 
 /**
  * @brief Update interrupter for external input mode
@@ -228,6 +254,12 @@ void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts);
  * timing. Polarity can be normal or inverted based on configuration.
  */
 void interrupter_update_ext();
+
+/**
+ * @brief Current limit for the external interrupter's pulses, with the soft start level at their start
+ * @param dacValue_counts Full current limit in DAC counts
+ */
+void interrupter_setExtLimit(uint32_t dacValue_counts);
 
 /**
  * @brief Set pulse width for specified channel

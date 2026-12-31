@@ -55,6 +55,8 @@ interrupter_params interrupter;
 
 static uint32_t interrupter_calcTimer(uint32_t pw_us, uint32_t offtime_us, uint16_t *period, uint16_t *compare);
 static uint32_t interrupter_checkTimer(uint16_t period, uint16_t compare);
+static uint16_t interrupter_calcSoftStartCompare(uint16_t period);
+static void interrupter_pulse(uint32_t pw_us, uint32_t dacValue_counts, uint32_t softStart);
 static void interrupter_skipPulse(uint32_t reason);
 
 /**
@@ -131,7 +133,7 @@ void initialize_interrupter(void) {
     Opamp_2_Start();
     
 	interrupter1_WritePeriod(65000);
-	interrupter1_WriteCompare(64999);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
+	interrupter1_WriteCompare1(64999);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
 
 	//Start up timers
 	interrupter1_Start();
@@ -152,7 +154,7 @@ void interrupter_init_safe(){
 
   	//initialize the PWM generators for safe PW and PRD
 	interrupter1_WritePeriod(65000);
-	interrupter1_WriteCompare(64999);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
+	interrupter1_WriteCompare1(64999);      // pwm1 will be true for one clock, then false.  int1_prd - int1_cmp is the on time for the pulse.
   
 }
 
@@ -210,6 +212,7 @@ void interrupter_setQCWBit(uint32_t bit){
  * based on min/max current limit settings. Enforces max_tr_pw safety limit.
  * Returns immediately if fault exists or external interrupter is active.
  * Updates hardware with atomic interrupt disable during register writes.
+ * Used by the old "tune" command only: no soft start (tuning runs without it).
  */
 void interrupter_oneshot(uint32_t pw, uint32_t vol) {
     if(configuration.ext_interrupter) return;
@@ -224,7 +227,7 @@ void interrupter_oneshot(uint32_t pw, uint32_t vol) {
 	}
     
     //trigger the pulse
-    interrupter_oneshotRaw(pw, targetDacValue);
+    interrupter_oneshotRawNoSoftStart(pw, targetDacValue);
 }
 
 /**
@@ -236,9 +239,62 @@ void interrupter_oneshot(uint32_t pw, uint32_t vol) {
  * Used for precise current limit control. Enforces max_tr_pw safety limit.
  * Returns immediately if fault exists or external interrupter is active.
  */
+/*
+ * Primary RMS current: every pulse adds its peak (CT1 peak detector, in ADC counts) squared times its on-time. As if
+ * each pulse were a sine with that peak: the mean square during the pulse is peak^2 / 2 (halved when the sum is read).
+ * The peak of a pulse is read when the next pulse starts, or by interrupter_takePrimarySquares().
+ */
+static volatile uint32_t interrupter_primaryPendingPw = 0;
+static volatile uint64_t interrupter_primarySquares = 0;
+//highest peak since interrupter_takePrimaryPeak(), for the grid limiter
+static volatile uint32_t interrupter_primaryPeak = 0;
+
+/** Adds the pending pulse to the sum; with interrupts off */
+static void interrupter_primaryAccount(void) {
+	if (interrupter_primaryPendingPw == 0) return;
+	int32_t counts = ADC_peak_GetResult16();
+	if (counts < 0) counts = 0;
+	interrupter_primarySquares += (uint64_t)((uint32_t)counts * (uint32_t)counts) * interrupter_primaryPendingPw;
+	if ((uint32_t)counts > interrupter_primaryPeak) interrupter_primaryPeak = (uint32_t)counts;
+	interrupter_primaryPendingPw = 0;
+}
+
+uint32_t interrupter_takePrimaryPeak(void) {
+	//called from tsk_duty (task context, interrupts on)
+	CyGlobalIntDisable;
+	interrupter_primaryAccount();
+	uint32_t peak = interrupter_primaryPeak;
+	interrupter_primaryPeak = 0;
+	CyGlobalIntEnable;
+	return peak;
+}
+
+uint64_t interrupter_takePrimarySquares(void) {
+	//called from tsk_duty (task context, interrupts on)
+	CyGlobalIntDisable;
+	//a pulse still running reads the previous peak here: small error, and only for that one pulse
+	interrupter_primaryAccount();
+	uint64_t sum = interrupter_primarySquares;
+	interrupter_primarySquares = 0;
+	CyGlobalIntEnable;
+	return sum;
+}
+
 void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
-	//is sysfault triggered, extInt enabled or this a qcw coil?
-	if (configuration.ext_interrupter || configuration.is_qcw) return;
+	interrupter_pulse(pw_us, dacValue_counts, pdTRUE);
+}
+
+void interrupter_oneshotRawNoSoftStart(uint32_t pw_us, uint32_t dacValue_counts) {
+	interrupter_pulse(pw_us, dacValue_counts, pdFALSE);
+}
+
+/**
+ * @brief Fires one pulse
+ * @param softStart pdFALSE: no soft start for this pulse (tuning): both levels are its limit, compare 2 is 0
+ */
+static void interrupter_pulse(uint32_t pw_us, uint32_t dacValue_counts, uint32_t softStart) {
+	//is sysfault triggered, extInt enabled or this a qcw coil? Or the output paused for link silence (tune, oneshot)
+	if (configuration.ext_interrupter || configuration.is_qcw || interrupter_linkPaused) return;
 
 	//is the set current still valid?
 	if (dacValue_counts > params.max_tr_cl_dac_val) {
@@ -258,31 +314,46 @@ void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
 		return;
 	}
 
+	//Soft start: a pulse whose limit is above the soft start level starts at that level (ct1_dac_val[0], loaded by
+	//TR1_CL_DMA at the start) and gets its own limit after softstart_time (ct1_dac_val[1], loaded by TR1_CL_FT_DMA when the
+	//timer's second compare output rises). Any other pulse gets its limit in both, so the second load changes nothing
+	uint32_t startDacValue_counts = dacValue_counts;
+	if (softStart && params.softstart_cl_dac_val != 0 && dacValue_counts > params.softstart_cl_dac_val) {
+		startDacValue_counts = params.softstart_cl_dac_val;
+	}
+	uint16_t softStartCompare = softStart ? interrupter_calcSoftStartCompare(period) : 0;
+
 	CyGlobalIntDisable;
 
 	//is the interrupter already active? Checked with interrupts off: a pulse started from the pulse ISR between a
 	//check and the register writes below would get its compare value changed while it runs, and be triggered again
-	if (interrupter1_status_Read() & INT_STATUS_BUSY) {
+	if (!(interrupter1_status_Read() & INT_STATUS_READY)) {
 		CyGlobalIntEnable;
 		return;
 	}
 
-	//update dac value
-	ct1_dac_val[0] = dacValue_counts;
+	//update dac values
+	ct1_dac_val[0] = startDacValue_counts;
+	ct1_dac_val[1] = dacValue_counts;
 
 	//update int timer value
 	interrupter1_WritePeriod(period);
-	interrupter1_WriteCompare(compare);
+	interrupter1_WriteCompare1(compare);
+	interrupter1_WriteCompare2(softStartCompare);
 
 	//last check before the trigger: the on time the timer will actually run with
 	uint32_t problem = interrupter_checkTimer(period, compare);
 	if (problem) {
 		interrupter1_WritePeriod(INT_SAFE_PERIOD);
-		interrupter1_WriteCompare(INT_SAFE_COMPARE);
+		interrupter1_WriteCompare1(INT_SAFE_COMPARE);
 		CyGlobalIntEnable;
 		interrupter_skipPulse(problem);
 		return;
 	}
+
+	//the previous pulse is over: its peak goes into the primary RMS sum, this one waits for its peak
+	interrupter_primaryAccount();
+	interrupter_primaryPendingPw = pw_us;
 
 	//trigger pulse
 	interrupter1_control_Control = INT_TRIG;
@@ -292,7 +363,7 @@ void interrupter_oneshotRaw(uint32_t pw_us, uint32_t dacValue_counts) {
 
 #ifdef SIMULATOR
 	//Feed the simulated CT1 peak detector so autotune sees a pulse response.
-	sim_hw_oneshot(pw_us, ct1_dac_val[0]);
+	sim_hw_oneshot(pw_us, ct1_dac_val[1]);
 #endif
 }
 
@@ -339,6 +410,42 @@ static uint32_t interrupter_calcTimer(uint32_t pw_us, uint32_t offtime_us, uint1
 }
 
 /**
+ * @brief Compare 2 value of the timer for the soft start time
+ * @param period Period register value of the pulse
+ * @return Compare 2 register value
+ *
+ * Compare 2 is set to "less than": its output (cl_ft, the request of TR1_CL_FT_DMA) rises when the counter, which
+ * counts down from period, gets below this value. period + 1 - softstart_time gives the edge softstart_time counts (microseconds)
+ * after the start. Soft start off (softstart_current 0) gives 0: the output never rises, so there is no second load.
+ * A soft start time longer than the timer's period gives 0 too: no edge, the pulse keeps its start level
+ * (it has ended by then anyway). The minimum of 5 leaves time for the first load (TR1_CL_DMA) to finish.
+ */
+static uint16_t interrupter_calcSoftStartCompare(uint16_t period) {
+	//soft start off: no second load at all
+	if (params.softstart_cl_dac_val == 0) return 0;
+	uint32_t softStart_us = configuration.softstart_time;
+	if (softStart_us < INT_SOFTSTART_MIN_US) softStart_us = INT_SOFTSTART_MIN_US;
+	if (softStart_us > period) return 0;
+	return (uint16_t) ((uint32_t) period + 1 - softStart_us);
+}
+
+/**
+ * @brief Current limit for the external interrupter's pulses
+ * @param dacValue_counts Full current limit in DAC counts
+ *
+ * Sets both levels as interrupter_oneshotRaw() does for its pulses: the soft start level at the start if the limit
+ * is above it, the limit itself after softstart_time.
+ */
+void interrupter_setExtLimit(uint32_t dacValue_counts) {
+	uint32_t startDacValue_counts = dacValue_counts;
+	if (params.softstart_cl_dac_val != 0 && dacValue_counts > params.softstart_cl_dac_val) {
+		startDacValue_counts = params.softstart_cl_dac_val;
+	}
+	ct1_dac_val[0] = startDacValue_counts;
+	ct1_dac_val[1] = dacValue_counts;
+}
+
+/**
  * @brief Checks the timer registers right before a pulse is triggered
  * @param period Period value that was written
  * @param compare Compare value that was written
@@ -349,7 +456,7 @@ static uint32_t interrupter_calcTimer(uint32_t pw_us, uint32_t offtime_us, uint1
  */
 static uint32_t interrupter_checkTimer(uint16_t period, uint16_t compare) {
 	uint16_t actualPeriod = interrupter1_ReadPeriod();
-	uint16_t actualCompare = interrupter1_ReadCompare();
+	uint16_t actualCompare = interrupter1_ReadCompare1();
 
 	if (actualPeriod != period || actualCompare != compare) return INT_SKIP_READBACK;
 	if (actualCompare > actualPeriod) return INT_SKIP_READBACK;
@@ -369,7 +476,7 @@ static uint32_t interrupter_checkTimer(uint16_t period, uint16_t compare) {
  */
 void interrupter_update_ext() {
 
-	ct1_dac_val[0] = params.max_tr_cl_dac_val;
+	interrupter_setExtLimit(params.max_tr_cl_dac_val);
     
     //set the pulsewidth timer to the maximum the coil can do
     uint32_t pw = configuration.max_tr_pw;
@@ -382,7 +489,7 @@ void interrupter_update_ext() {
 		alarm_push(ALM_PRIO_CRITICAL, "INT: max_tr_pw + offtime too long for the timer, external interrupter not enabled", pw);
 		CyGlobalIntDisable;
 		interrupter1_WritePeriod(INT_SAFE_PERIOD);
-		interrupter1_WriteCompare(INT_SAFE_COMPARE);
+		interrupter1_WriteCompare1(INT_SAFE_COMPARE);
 		interrupter1_control_Control = INT_KILL_ALL;
 		CyGlobalIntEnable;
 		return;
@@ -391,8 +498,10 @@ void interrupter_update_ext() {
 	/* Update Interrupter PWMs with new period/pw */
 	CyGlobalIntDisable;
 	interrupter1_WritePeriod(period);
-	interrupter1_WriteCompare(compare);
+	interrupter1_WriteCompare1(compare);
+	interrupter1_WriteCompare2(interrupter_calcSoftStartCompare(period));
 
+    //not gated by interrupter_linkPaused: with watchdog 0 the external input stays on when the host is gone
     switch(configuration.ext_interrupter){
         case 0:
             interrupter1_control_Control = INT_KILL_ALL;
@@ -461,7 +570,100 @@ void interrupter_updateTR() {
     //interrupter no longer generates pulses itself, thats all done by siggen. So instead of updating the hardware we just update siggen with the new TR parameters
     if(param.pwd == 0) return;
     int32_t frequency_dHz = 10000000 / param.pwd;
-    SigGen_setVoiceTR(1, param.pw, MAX_VOL, frequency_dHz, param.burst_on * 1000, (param.burst_on == 0) ? 0 : param.burst_off * 1000);
+    //paused for link silence: the voice is off, pw, pwd and burst stay for the resume
+    SigGen_setVoiceTR(interrupter_linkPaused ? 0 : 1, param.pw, MAX_VOL, frequency_dHz, param.burst_on * 1000, (param.burst_on == 0) ? 0 : param.burst_off * 1000);
+}
+
+volatile uint8_t interrupter_linkPaused = 0;
+
+void interrupter_restoreExt(void) {
+    //already on: leave the timer alone, an external pulse may be running. A QCW ramp has the control register to itself
+    if(!configuration.ext_interrupter || (interrupter1_control_Control & (INT_EXT_ENA | INT_QCW_EN))) return;
+    interrupter_update_ext();
+}
+
+/**
+ * @brief Stops a QCW ramp that runs now (link pause, host left)
+ *
+ * Only while one runs: qcw_stop() clears the whole control register, the external input with it.
+ */
+static void interrupter_linkStopRamp(void) {
+    if(!(interrupter1_control_Control & INT_QCW_EN)) return;
+    qcw_stop();
+    interrupter_restoreExt();
+}
+
+void interrupter_linkPause(void) {
+    uint8_t first = !interrupter_linkPaused;
+    interrupter_linkPaused = 1;     //first: from here on the UD3 starts no pulse itself; the external input stays on
+    if(first){
+        alarm_push(ALM_PRIO_WARN, configuration.ext_interrupter ? "COM: Link lost, output paused, external input stays on" :
+            "COM: Link lost, output paused", ALM_NO_VALUE);
+    }
+    interrupter_linkStopRamp();     //the auto-repeat starts no new one (qcw_start)
+    switch(param.synth){
+        case SYNTH_TR:
+            interrupter_updateTR();
+            break;
+        case SYNTH_MIDI:
+        case SYNTH_MIDI_QCW:
+            //notes and VMS blocks; channel volume, pan and controllers stay for the music that follows
+            VMSW_panicHandler();
+            SigGen_killAudio();
+            break;
+        case SYNTH_SID:
+        case SYNTH_SID_QCW:
+            SidProcessor_flush();
+            break;
+        default:
+            break;
+    }
+}
+
+void interrupter_linkResume(void) {
+    if(!interrupter_linkPaused) return;
+    interrupter_linkPaused = 0;
+    interrupter_updateTR();
+    alarm_push(ALM_PRIO_INFO, "COM: Link back, output resumed", ALM_NO_VALUE);
+}
+
+void interrupter_linkEnd(void) {
+    if(!interrupter_linkPaused) return;
+    //what was paused stays off: TR off as with "tr stop", QCW auto-repeat stopped
+    if(param.synth == SYNTH_TR){
+        param.synth = SYNTH_OFF;
+        SigGen_switchSynthMode(param.synth);
+    }
+    QCW_delete_timer();
+    interrupter_linkPaused = 0;
+    alarm_push(ALM_PRIO_INFO, "COM: Link pause ended, TR and QCW repeat stay off", ALM_NO_VALUE);
+}
+
+void interrupter_linkHostLeft(void) {
+    //as interrupter_linkPause, but for good: no pulse of the UD3's own while it stops what runs; the external input stays on
+    interrupter_linkPaused = 1;
+    if(param.synth == SYNTH_TR){
+        param.synth = SYNTH_OFF;
+        SigGen_switchSynthMode(param.synth);
+    }
+    QCW_delete_timer();
+    interrupter_linkStopRamp();
+    switch(param.synth){
+        case SYNTH_MIDI:
+        case SYNTH_MIDI_QCW:
+            VMSW_panicHandler();
+            SigGen_killAudio();
+            break;
+        case SYNTH_SID:
+        case SYNTH_SID_QCW:
+            SidProcessor_flush();
+            break;
+        default:
+            break;
+    }
+    interrupter_linkPaused = 0;
+    alarm_push(ALM_PRIO_INFO, configuration.ext_interrupter ? "COM: Host left, output stopped, external input stays on" :
+        "COM: Host left, output stopped", ALM_NO_VALUE);
 }
 
 /**
@@ -567,6 +769,7 @@ uint8_t CMD_tr(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
         interrupter_updateTR();
         
 		ttprintf("Transient Enabled\r\n");
+        if(interrupter_linkPaused) ttprintf("Output paused: link to the host lost (kill reset ends the pause)\r\n");
        
     }else if(strcmp(args[0], "stop") == 0){
         //switch synth off

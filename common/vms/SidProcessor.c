@@ -21,12 +21,27 @@ static const uint32_t ADSR_speedLut_DR[] = {39779, 57846, 61571, 62865, 63836, 6
 	
 static SIDChannelData_t channelData[N_SIDCHANNEL];
 
+volatile uint32_t SidProcessor_flushCount = 0;
+
+void SidProcessor_flush(){
+    //no SID input running (yet): nothing queued, as before nothing to do
+    if(qSID == NULL) return;
+
+    //the frames still queued are from before the pause/stop/seek. Only the MIN task queues frames (the same task that
+    //calls this), so every frame queued from now on is a new one; frames carry the count to tell them apart
+    xQueueReset(qSID);
+    SidProcessor_flushCount++;
+
+    SidProcessor_resetSid();
+}
+
 void SidProcessor_resetSid(){
-    //flush frame buffer
-    //TODO figure out why this doesn't work :(
-    //xQueueReset(qSID);
-    
-    //and reset all channels
+    //The frame queue is not flushed here: this also runs on tsk_sid's 100 ms timeout (no frame taken for 100 ms,
+    //SidProcessor_handleFrame(NULL)), where the queued frames are still to be played (the timeout restarts their timing),
+    //and on a synth mode change, also before tsk_sid_Start has created qSID. The queue is emptied by
+    //SidProcessor_flush (SYNTH_CMD_FLUSH) only.
+
+    //reset all channels
     for(uint32_t i = 0; i < N_SIDCHANNEL; i ++){
         channelData[i].flags = 0;
         

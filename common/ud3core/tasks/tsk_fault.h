@@ -64,6 +64,22 @@ uint8_t feedback;   //!< Feedback signal error
 extern SYSFAULT sysfault; //!< Global system fault status
 
 extern uint32_t feedback_error_cnt; //!< Feedback error counter
+
+extern volatile uint8_t charge_blocked; //!< 1 after a charge_timeout trip: no bus autostart until bus on or kill reset
+
+/*
+ * Comms LED: blinks while packets come in. A blink period is LED_COM_ON_MS on, then LED_COM_OFF_MS off. A packet while
+ * the LED is idle starts a period at once; if at least one more packet came in during a period, the next period
+ * follows straight on, so steady traffic gives an even blink (10 per second with 30/70), and a period without packets
+ * ends the blinking. A single packet gives exactly one blink.
+ */
+#define LED_COM_ON_MS   30  //!< Comms LED: on time of a blink [ms]
+#define LED_COM_OFF_MS  70  //!< Comms LED: off time of a blink [ms] (period = on + off)
+
+/**
+ * @brief Received data: blink the comms LED (call from a task, not from an ISR)
+ */
+void led_com_packet(void);
     
 /**
  * @brief Start fault monitoring task
@@ -85,6 +101,14 @@ void reset_fault();
  * @brief Reset watchdog timer
  */
 void WD_reset();
+
+/**
+ * @brief End of the host session: no link pause any more without new keepalives (watchdog 0)
+ * @param hostLeft 1: the last terminal was closed. After a session with keepalives, watchdog 0: what runs stops
+ *                 (interrupter_linkHostLeft); watchdog 1: kill bit;
+ *                 0: kill reset, a link pause ends for good (interrupter_linkEnd)
+ */
+void WD_sessionEnd(uint8_t hostLeft);
 
 /**
  * @brief Reset watchdog from ISR context

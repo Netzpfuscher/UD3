@@ -17,9 +17,21 @@
  * @brief Reset SID processor state
  *
  * Resets all SID channels to silent state by clearing flags and frequencies.
- * Also flushes the SID frame buffer queue.
+ * The frame queue stays (see SidProcessor_flush).
  */
 void SidProcessor_resetSid();
+
+/**
+ * @brief Flush (SYNTH_CMD_FLUSH: pause, stop, seek): empty the SID frame queue and silence all channels at once
+ *
+ * Called by the MIN task, the only task that queues frames. Increments SidProcessor_flushCount: a frame that tsk_sid
+ * had already taken from the queue (flushCount of the frame older) is not played, and tsk_sid takes the first frame
+ * after the flush as soon as it comes (no wait for the time stamp of a frame from before the flush).
+ */
+void SidProcessor_flush();
+
+/** @brief Number of flushes so far (SIDFrame_t.flushCount of the frames queued since the last one) */
+extern volatile uint32_t SidProcessor_flushCount;
 
 /**
  * @brief Run ADSR envelope generators

@@ -261,6 +261,7 @@ void qcw_ramp_visualize(CHART *chart, TERMINAL_HANDLE * handle){
  */
 void qcw_start(){
     if(tsk_fault_is_fault() || sysfault.interlock) return;         //Never start while a fault is latched
+    if(interrupter_linkPaused) return;                             //Output paused for link silence (auto-repeat goes on after it)
     if(grid_regulator_is_tripped() || grid_regulator_get_scale() == 0) return; //Grid limiter has no headroom
     if(tt.n.dutycycle.value > configuration.max_qcw_duty) return;  //Don't command a pulse if duty is too high
        

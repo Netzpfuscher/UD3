@@ -34,7 +34,6 @@
 #include "ZCDtoPWM.h"
 #include "SignalGenerator.h"
 #include "tasks/tsk_cli.h"
-#include "tasks/grid_limit.h"
 
 #define COMPSTATE_ATTAC 0
 #define COMPSTATE_SUSTAIN 1
@@ -50,14 +49,16 @@ static int8_t dsgfhjklbgb2 = 0;
 
 void COMP_compress(){
     taskENTER_CRITICAL();
-    if(configuration.compressor_attac == 0){
+    //off (comp_on 0, or the attack 0 as before comp_on existed): unity gain, the other settings are kept
+    if(configuration.compressor_on == 0 || configuration.compressor_attac == 0){
         currGain = COMP_UNITYGAIN;
         taskEXIT_CRITICAL();
         return;
     }
     
     uint32_t currDuty = SigGen_getCurrDuty();
-    uint16_t maxDutyTenths = grid_regulator_effective_max_duty_tenths();
+    //the grid limiter turns the current down, not the duty: the compressor works on the configured limit
+    uint16_t maxDutyTenths = configuration.max_tr_duty;
     
     //TODO make sure dutycycle value range is correct between implementations
     if((currDuty*10) > maxDutyTenths){

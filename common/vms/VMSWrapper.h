@@ -19,7 +19,9 @@
  *
  * Converts FreeRTOS ticks to milliseconds.
  */
-#define VMSW_GET_TIME_MS() ((xTaskGetTickCount() * 1000) / configTICK_RATE_HZ)
+//64-bit product: in 32 bits (tick * 1000) wrapped every 4294967 ticks (71.6 min), and every block running at that
+//moment waited another 71.6 min for its next run (note frozen, note-off ignored)
+#define VMSW_GET_TIME_MS() ((uint32_t)(((uint64_t)xTaskGetTickCount() * 1000) / configTICK_RATE_HZ))
 
 /**
  * @brief Initialize VMS wrapper
@@ -58,8 +60,21 @@ void VMSW_stopNote(uint32_t output, uint32_t note, uint32_t channel);
  * @param flags Voice flags
  * @param baseVolume Base volume from mapper
  * @param baseVelocity MIDI velocity
+ * @param layer Index of the map entry that starts this voice (layered note ranges: each glides from its own previous pitch)
  */
-void VMSW_startNote(uint32_t output, uint32_t startBlockID, uint32_t sourceNote, uint32_t sourceChannel, uint32_t targetOnTime, uint32_t targetVolume, uint32_t targetFrequency, uint32_t flags, uint32_t baseVolume, uint32_t baseVelocity);
+void VMSW_startNote(uint32_t output, uint32_t startBlockID, uint32_t sourceNote, uint32_t sourceChannel, uint32_t targetOnTime, uint32_t targetVolume, uint32_t targetFrequency, uint32_t flags, uint32_t baseVolume, uint32_t baseVelocity, uint32_t layer);
+
+/**
+ * @brief Start a note-on event on a channel
+ *
+ * Called once per note-on before its VMSW_startNote calls: the voices they start glide (portamento) from the voices
+ * of the previous note-on event on the channel.
+ *
+ * @param output Output index
+ * @param channel MIDI channel number
+ * @param note MIDI note of the event (its note-off marks the release, for porta_mode 1)
+ */
+void VMSW_beginNoteOn(uint32_t output, uint32_t channel, uint32_t note);
 
 /**
  * @brief Get source MIDI channel for voice
@@ -108,6 +123,18 @@ extern uint32_t VMSW_isVoiceOn(uint32_t output, uint32_t index);
  * @return Non-zero if voice is active, 0 otherwise
  */
 extern uint32_t VMSW_isVoiceActive(uint32_t output, uint32_t index);
+
+/**
+ * @brief A note's blocks all ended after its note-off: does a pulse-counted burst end it?
+ *
+ * If the voice has a burst (running or over), it is marked: its remaining pulses play, and the voice is free once the
+ * burst is over (VMSW_isVoiceActive). The caller then doesn't silence it.
+ *
+ * @param output Output index
+ * @param voice Voice index
+ * @return 1 if a burst ends the note (voice marked), 0 if not (no burst: continuous)
+ */
+uint32_t VMSW_endWithBurst(uint32_t output, uint32_t voice);
 
 /**
  * @brief Handle MIDI panic/all-notes-off

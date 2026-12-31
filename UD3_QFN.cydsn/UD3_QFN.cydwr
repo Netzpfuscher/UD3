@@ -1753,6 +1753,7 @@
       <Data key="4107d955-094b-44ec-b878-732d04118082" value="ZCD_Debug" />
       <Data key="6400ba9d-054d-4648-a80b-c36ed9080f64" value="CT_SEC" />
       <Data key="6533b513-81b1-46af-8e19-d98fd9cc0e1c/16a808f6-2e13-45b9-bce0-b001c8655113" value="ADC_peak_Bypass" />
+      <Data key="7032b027-bddc-4ad3-a771-6f617c94d2f5" value="DEBUG_ILIM" />
       <Data key="22863ebe-a37b-476f-b252-6e49a8c00b12" value="SDA_1" />
       <Data key="64771f96-2472-47b5-997d-0adfb7ac011f" value="dcdc_ena" />
       <Data key="183169da-5db0-456e-85f3-54d1ef93695d" value="TP6" />
@@ -1763,6 +1764,8 @@
       <Data key="a33d362e-32d3-4bd2-a4e3-6ca8b8e69c1f" value="LED_OCD" />
       <Data key="a2257d0d-8c7b-45f0-af4f-8a67896d6b11" value="ZCDB" />
       <Data key="b1db877c-9dfd-4400-a351-2f7b40c83b5f" value="TP2" />
+      <Data key="beca5e2d-f70f-4900-a4db-7eca1ed3126e/8b77a6c4-10a0-4390-971c-672353e2a49c" value="USBUART_1_Dm" />
+      <Data key="beca5e2d-f70f-4900-a4db-7eca1ed3126e/618a72fc-5ddd-4df5-958f-a3d55102db42" value="USBUART_1_Dp" />
       <Data key="d5c222a8-f340-47f3-b3e2-82b5110cc0f6" value="TRIG" />
       <Data key="d1817f9f-1083-43a0-873b-9935f73c2a53" value="TP4" />
       <Data key="df864acb-3838-45e6-8b11-23d8f35057fe" value="Relay2" />
@@ -4922,6 +4925,11 @@
         <Data key="Port Format" value="12,5" />
       </Group>
     </Group>
+    <Group key="02f2cf2c-2c7a-49df-9246-7a3435c21be3">
+      <Group key="0">
+        <Data key="Port Format" value="15,1" />
+      </Group>
+    </Group>
     <Group key="3a960253-138e-4757-af7c-c31e478282fd">
       <Group key="0">
         <Data key="Port Format" value="3,4" />
@@ -4947,6 +4955,11 @@
         <Data key="Port Format" value="3,0" />
       </Group>
     </Group>
+    <Group key="4e0ba977-981e-4aa2-a3bc-c02da9d2f7c6">
+      <Group key="0">
+        <Data key="Port Format" value="0,7" />
+      </Group>
+    </Group>
     <Group key="05a9c8de-3ba2-4909-8250-95fdc61c0bf4">
       <Group key="0">
         <Data key="Port Format" value="2,7" />
@@ -4970,6 +4983,11 @@
     <Group key="6d60edf3-e349-4689-bea2-2ba7bb0e8e84">
       <Group key="0">
         <Data key="Port Format" value="3,0" />
+      </Group>
+    </Group>
+    <Group key="7be81f30-0a4e-48ab-ac8f-aba3ac57abb0">
+      <Group key="0">
+        <Data key="Port Format" value="15,0" />
       </Group>
     </Group>
     <Group key="7ea88270-49e6-43be-82b7-63948e7960a3/16a808f6-2e13-45b9-bce0-b001c8655113">
@@ -5002,6 +5020,11 @@
         <Data key="Port Format" value="0,5" />
       </Group>
     </Group>
+    <Group key="42a69613-7e63-4dba-a260-65eb97f2b91b">
+      <Group key="0">
+        <Data key="Port Format" value="12,4" />
+      </Group>
+    </Group>
     <Group key="52f31aa9-2f0a-497d-9a1f-1424095e13e6">
       <Group key="0">
         <Data key="Port Format" value="2,0" />
@@ -5027,6 +5050,26 @@
         <Data key="Port Format" value="2,5" />
       </Group>
     </Group>
+    <Group key="411f99db-5ed2-4369-9793-9bae11298441">
+      <Group key="0">
+        <Data key="Port Format" value="12,5" />
+      </Group>
+    </Group>
+    <Group key="549a4e41-b717-44bb-b13e-c01052667238">
+      <Group key="0">
+        <Data key="Port Format" value="12,2" />
+      </Group>
+    </Group>
+    <Group key="958e9411-0a95-4df9-865e-f68273cf2d90">
+      <Group key="0">
+        <Data key="Port Format" value="3,3" />
+      </Group>
+    </Group>
+    <Group key="4107d955-094b-44ec-b878-732d04118082">
+      <Group key="0">
+        <Data key="Port Format" value="0,3" />
+      </Group>
+    </Group>
     <Group key="6400ba9d-054d-4648-a80b-c36ed9080f64">
       <Group key="0">
         <Data key="Port Format" value="0,7" />
@@ -5035,6 +5078,21 @@
     <Group key="6533b513-81b1-46af-8e19-d98fd9cc0e1c/16a808f6-2e13-45b9-bce0-b001c8655113">
       <Group key="0">
         <Data key="Port Format" value="0,4" />
+      </Group>
+    </Group>
+    <Group key="7032b027-bddc-4ad3-a771-6f617c94d2f5">
+      <Group key="0">
+        <Data key="Port Format" value="15,4" />
+      </Group>
+    </Group>
+    <Group key="22863ebe-a37b-476f-b252-6e49a8c00b12">
+      <Group key="0">
+        <Data key="Port Format" value="12,3" />
+      </Group>
+    </Group>
+    <Group key="64771f96-2472-47b5-997d-0adfb7ac011f">
+      <Group key="0">
+        <Data key="Port Format" value="12,7" />
       </Group>
     </Group>
     <Group key="183169da-5db0-456e-85f3-54d1ef93695d">
@@ -5132,20 +5190,7 @@
         <Data key="Port Format" value="12,3" />
       </Group>
     </Group>
-    <Group key="UnAssigned Pins">
-      <Group key="4e0ba977-981e-4aa2-a3bc-c02da9d2f7c6">
-        <Data key="0" value="132793514362997566" />
-      </Group>
-      <Group key="7be81f30-0a4e-48ab-ac8f-aba3ac57abb0">
-        <Data key="0" value="132793514442680874" />
-      </Group>
-      <Group key="549a4e41-b717-44bb-b13e-c01052667238">
-        <Data key="0" value="132793514392090191" />
-      </Group>
-      <Group key="958e9411-0a95-4df9-865e-f68273cf2d90">
-        <Data key="0" value="133609652633504697" />
-      </Group>
-    </Group>
+    <Group key="UnAssigned Pins" />
     <Group key="Unlocked Pins" />
   </Group>
   <Group key="PlaceDir">

@@ -54,6 +54,32 @@
 
 #include "TTerm_AC.h"
 
+#include <string.h>
+#include "version_info.h"
+#include "system.h"
+
+/**
+ * @brief Command: firmware version and hardware (the fw_* and hw_* features, for a person)
+ */
+static uint8_t CMD_version(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
+    if(argCount && strcmp(args[0], "-?") == 0){
+        ttprintf("Usage: version\r\n");
+        return TERM_CMD_EXIT_SUCCESS;
+    }
+    uint32_t id[2];
+    CyGetUniqueId(id);
+    ttprintf("UD3 firmware %s\r\n", UD3_FW_DESCRIPTION);
+    ttprintf("Built %s %s\r\n", UD3_BUILD_DATE, UD3_BUILD_TIME);
+#if defined(IS_TQFP) && !defined(SIMULATOR)
+    uint8_t bits = SYS_detect_hw_rev();
+    ttprintf("Hardware: %s (%s), board %s (revision bits %u), ID %08lx%08lx\r\n", UD3_HW_TARGET, UD3_HW_CHIP,
+             SYS_get_rev_string(bits), bits, (unsigned long)id[0], (unsigned long)id[1]);
+#else
+    ttprintf("Hardware: %s (%s), ID %08lx%08lx\r\n", UD3_HW_TARGET, UD3_HW_CHIP,
+             (unsigned long)id[0], (unsigned long)id[1]);
+#endif
+    return TERM_CMD_EXIT_SUCCESS;
+}
 
 
 xTaskHandle UART_Terminal_TaskHandle;
@@ -145,7 +171,9 @@ static const char * AC_eeprom[] = {
 
 static const char * AC_tune[] = {
     "prim",
-    "sec"
+    "sec",
+    "stop",
+    "sweep"
 };
 
 static const char * AC_nvm[] = {
@@ -304,6 +332,7 @@ void tsk_cli_Start(void) {
         TERM_addCommand(CMD_ntc, "ntc","Calibrate NTC iDAC",0,&TERM_cmdListHead);
         TERM_addCommandConstAC(CMD_hwGauge, "hwGauge","adjust hardware gauge parameters",AC_hwGauge,&TERM_cmdListHead);
         TERM_addCommand(CMD_hwrev, "hwrev","Display hardware revision",0,&TERM_cmdListHead);
+        TERM_addCommand(CMD_version, "version","Firmware and hardware version",0,&TERM_cmdListHead);
         TERM_addCommand(CMD_midi_inject, "midi","Inject a MIDI message",0,&TERM_cmdListHead);
 
         for(uint8_t i=0;i<NUM_MIN_CON;i++){

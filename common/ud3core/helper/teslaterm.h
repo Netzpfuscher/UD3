@@ -36,6 +36,9 @@
 #define TT_FEATURE_GET  15   //!< Feature list transfer
 #define TT_CHART32      16   //!< 32-bit chart data point
 #define TT_CHART32_CONF 17   //!< 32-bit chart configuration
+#define TT_TUNE_START   18   //!< "tune sweep": sweep parameters (feature tune_data=1, see autotune.c)
+#define TT_TUNE_POINT   19   //!< "tune sweep": one measured point
+#define TT_TUNE_END     20   //!< "tune sweep": end of the sweep, its status and peaks
 /** @} */
 
 /** @name Unit Type Identifiers
@@ -52,9 +55,16 @@
 #define TT_UNIT_RPM     7    //!< Revolutions per minute
 #define TT_UNIT_PERCENT 8    //!< Percentage
 #define TT_UNIT_mV      9    //!< Millivolts
+#define TT_UNIT_kHz     10   //!< Kilohertz
 /** @} */
 
 extern const char *units[]; //!< Unit string lookup table
+
+/**
+ * @brief Unit as UTF-8 text for Teslaterm (degree sign for TT_UNIT_C), "" for none or an unknown unit
+ * @param unit Unit type (TT_UNIT_*)
+ */
+const char *tt_unit_text(uint8_t unit);
 
 /** @name Color Identifiers
  * Color codes for chart drawing

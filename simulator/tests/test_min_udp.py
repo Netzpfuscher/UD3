@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -520,6 +521,10 @@ def vms_flush() -> bytes:
 
 TESTS: list[tuple[str, Callable[[MinUdpClient], None]]] = []
 
+# The breaker limiter's settings as in a new UD3 (off, B breaker, single phase)
+GRID_DEFAULTS = (b"set grid_fuse 0\r", b"set grid_breaker 1\r", b"set grid_supply 0\r",
+                 b"set grid_form 0\r", b"set grid_margin 80\r")
+
 
 def test(name: str):
     def register(func: Callable[[MinUdpClient], None]):
@@ -718,16 +723,33 @@ def test_idle_reset(client: MinUdpClient) -> None:
 @test("Grid/fuse limiter parameters and status")
 def test_grid_limiter_cli(client: MinUdpClient) -> None:
     client.connect_socket()
-    client.cli(b"set grid_fuse 1\r", 1.2)
-    client.cli(b"set grid_voltage 230\r", 1.2)
-    client.cli(b"set grid_pf 0.6\r", 1.2)
-    text = client.cli(b"grid\r", 1.5)
-    check(b"Grid limiter:" in text, f"grid status missing; got {text[:160]!r}")
-    check(b"Fuse: 1A" in text, f"fuse value missing; got {text[:160]!r}")
-    check(b"PF 0.60" in text, f"power factor missing; got {text[:160]!r}")
-    text = client.cli(b"grid reset\r", 1.0)
-    check(b"reset" in text.lower(), f"grid reset missing; got {text[:160]!r}")
-    client.cli(b"set grid_fuse 0\r", 1.2)
+    try:
+        for command in GRID_DEFAULTS + (b"set grid_fuse 1\r",):
+            client.cli(command, 0.7)
+        text = client.cli(b"grid\r", 1.5)
+        for expected in (
+            b"Grid limiter: OK",
+            b"Breaker: B 1A, single phase, margin 80%",
+            b"Form factor: 1.80 (typical)",
+            b"Line current per phase: 0.0A RMS (0% of rating)",
+            b"Current limit: 100.0% of max_tr_current",
+        ):
+            check(expected in text, f"{expected!r} missing; got {text!r}")
+
+        for command in (b"set grid_breaker 2\r", b"set grid_supply 2\r",
+                        b"set grid_form 1.50\r", b"set grid_margin 70\r"):
+            client.cli(command, 0.7)
+        text = client.cli(b"grid\r", 1.5)
+        check(b"Breaker: C 1A, three phase, margin 70%" in text,
+              f"changed breaker settings missing; got {text!r}")
+        check(b"Form factor: 1.50\r" in text, f"set form factor missing; got {text!r}")
+
+        text = client.cli(b"grid reset\r", 1.0)
+        check(b"reset" in text.lower().replace(b"grid reset", b"", 1),
+              f"grid reset missing; got {text[:160]!r}")
+    finally:
+        for command in GRID_DEFAULTS:
+            client.cli(command, 0.7)
 
 
 @test("Last socket disconnect closes the MIN session")
@@ -735,9 +757,10 @@ def test_session_closes_with_last_socket(client: MinUdpClient) -> None:
     client.connect_socket()
     client.disconnect_socket()
 
-    # The device must no longer be ESTABLISHED: an application frame gets a
-    # HELLO_REQUIRED response instead of being dispatched.
-    client.send_app(MIN_ID_EVENT, bytes((EVENT_GET_INFO,)))
+    # The device must no longer be ESTABLISHED: a host's (transport) application
+    # frame gets a HELLO_REQUIRED response instead of being dispatched.
+    client.received.clear()
+    client.send_app(MIN_ID_EVENT, bytes((EVENT_GET_INFO,)), transport=True)
     required = client.wait_for(
         lambda f: f.app_id == MIN_ID_COMMAND
         and len(f.payload) >= 1
@@ -745,8 +768,14 @@ def test_session_closes_with_last_socket(client: MinUdpClient) -> None:
         1.0,
     )
     check(required is not None, "device kept the session established after last socket closed")
-    check(not any(f.app_id == MIN_ID_EVENT for f in client.received[-8:]),
+    client.drain(0.3)
+    check(not any(f.app_id == MIN_ID_EVENT for f in client.received),
           "application frame was dispatched after the session closed")
+
+    # A plain frame needs no session: the Fibernet interface asks for the UD3's
+    # ID this way before any host is connected.
+    check(client.event_info() is not None,
+          "plain EVENT_GET_INFO was not answered without a session")
 
     # A fresh handshake must restore normal traffic.
     client.connect_socket()
@@ -769,60 +798,74 @@ def test_socket_reconnect(client: MinUdpClient) -> None:
           "CLI failed after reconnect")
 
 
-@test("Grid limiter reduces duty under simulated load")
+@test("Grid limiter lowers the current, then trips, under simulated load")
 def test_grid_limiter_active(client: MinUdpClient) -> None:
     """Drive a simulated TR load and verify the limiter reacts.
 
-    The watchdog is disabled for the duration because this test intentionally
-    has no MIN keep-alive traffic while the simulated bus is charging.
+    An overload it can regulate must only lower the current limit until the
+    line current is at the continuous limit (80 % of the rating); one that is
+    still too high at min_tr_current must trip.
     """
+    def cli(command: bytes, timeout: float = 0.4) -> bytes:
+        # With keepalives, or the watchdog stops the output.
+        text = bytearray()
+        client.send_app(MIN_ID_TERM, command)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            client.send_app(MIN_ID_WD)
+            text += b"".join(f.payload for f in client.recv(0.2) if f.app_id == MIN_ID_TERM)
+        return bytes(text)
+
+    def grid() -> tuple[str, float, float]:
+        """State, line current [A] and current limit [% of max_tr_current]"""
+        text = cli(b"grid\r", 0.5)
+        found = re.search(rb"Grid limiter: (\w+).*per phase: ([\d.]+)A.*Current limit: ([\d.]+)%", text, re.S)
+        check(found is not None, f"grid status missing; got {text!r}")
+        return found[1].decode(), float(found[2]), float(found[3])
+
+    def wait_grid(what: str, condition: Callable[[str, float, float], bool], timeout: float) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            status = grid()
+            if condition(*status):
+                return
+            check(time.monotonic() < deadline, f"{what}; last status {status}")
+
     client.connect_socket()
     try:
-        for command in (
-            b"set watchdog 0\r",
-            b"bus on\r",
-            b"tr start\r",
-            b"set pw 100\r",
-            b"set pwd 500\r",
-            b"set vol 32767\r",
-            b"set grid_fuse 25\r",
-            b"set grid_voltage 100\r",
-            b"set grid_pf 0.6\r",
-            b"set grid_i2t_time 60\r",
+        # A new simulator has no valid EEPROM, which blocks the output.
+        for command in GRID_DEFAULTS + (
+            b"eeprom save\r", b"kill reset\r", b"set pw 100\r", b"set pwd 500\r",
+            b"set vol 32767\r", b"set grid_fuse 25\r", b"bus on\r", b"tr start\r",
         ):
-            client.cli(command, 0.5)
+            cli(command)
 
-        status = None
-        for _ in range(10):
-            time.sleep(0.5)
-            text = client.cli(b"grid\r", 0.8)
-            if b"LIMITING" in text or b"TRIPPED" in text:
-                status = text
-                break
+        # Below the limit (20 A) nothing is turned down. The load needs more
+        # than the 4 A of the next step.
+        wait_grid("the load did not draw current", lambda state, amps, limit: amps > 5.0, 15.0)
+        state, amps, limit = grid()
+        check(state == "OK" and limit == 100.0 and amps < 20.0,
+              f"limiter active below its limit: {state}, {amps} A, {limit} %")
 
-        check(status is not None, "grid limiter did not react to simulated load")
-        check(b"I_est:" in status, "grid current estimate missing")
-        check(b"scale: 100.0%" not in status,
-              f"grid scale stayed at 100%; got {status[:200]!r}")
+        # 5 A breaker, limit 4 A: less current, no trip.
+        cli(b"set grid_fuse 5\r")
+        wait_grid("the limiter did not lower the current to its limit",
+                  lambda state, amps, limit: state == "LIMITING" and limit < 100.0 and amps <= 4.4, 5.0)
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            state, amps, limit = grid()
+            check(state == "LIMITING" and 0.0 < limit < 100.0 and 3.0 <= amps <= 4.4,
+                  f"the limiter did not hold the current at its limit: {state}, {amps} A, {limit} %")
 
-        # A fuse that is far too small must produce the latched hard/I2t trip.
-        client.cli(b"set grid_fuse 1\r", 0.7)
-        tripped = None
-        for _ in range(6):
-            time.sleep(0.5)
-            text = client.cli(b"grid\r", 0.8)
-            if b"TRIPPED" in text:
-                tripped = text
-                break
-        check(tripped is not None, "grid limiter did not trip on severe overload")
-        check(b"I2t: 100%" in tripped, f"I2t did not reach 100%; got {tripped[:200]!r}")
+        # 1 A breaker: too much even at min_tr_current, so it has to trip.
+        cli(b"set grid_fuse 1\r")
+        wait_grid("the limiter did not trip on a severe overload",
+                  lambda state, amps, limit: state == "TRIPPED" and limit == 0.0, 6.0)
+        text = cli(b"grid\r", 0.5)
+        check(b"Breaker heat: 100% of trip" in text, f"breaker heat is not 100 %; got {text!r}")
     finally:
-        client.cli(b"kill reset\r", 0.7)
-        client.cli(b"grid reset\r", 0.7)
-        client.cli(b"tr stop\r", 0.7)
-        client.cli(b"bus off\r", 0.7)
-        client.cli(b"set grid_fuse 0\r", 0.7)
-        client.cli(b"set watchdog 1\r", 0.7)
+        for command in (b"tr stop\r", b"bus off\r") + GRID_DEFAULTS + (b"kill reset\r",):
+            cli(command)
 
 
 @test("Telemetry layout survives eeprom save/load")

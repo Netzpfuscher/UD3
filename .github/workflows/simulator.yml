@@ -1,0 +1,137 @@
+# The simulator (simulator/) as ready programs, which Teslaterm downloads for its "Simulated Coil" instead of building
+# them on the user's PC (on Windows the Linux program runs in WSL).
+#
+# Every push and pull request: builds it for Linux and macOS (x86_64 and ARM), starts each program on such a computer and
+# talks to it, so a firmware change that breaks the simulator is seen at once. The programs that passed are the artifacts
+# "simulator-<target>".
+# A release is published: the same from the release's tag, and every program that passed is attached to the release
+# together with its description (ud3sim-<target> and ud3sim-<target>.json).
+#
+# Only the Linux x86_64 program has to work. If another one can't be built or doesn't pass, there is a warning and the
+# release doesn't get it: Teslaterm then builds that one itself from the release's source.
+#
+# This is a workflow of its own, so that trouble with the simulator doesn't keep the preview engine
+# (preview-engine.yml) from a release, and the other way round.
+name: Simulator
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # All tags and commits: the version is made from the nearest tag (tools/version/gen_version.sh)
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      - name: Everything the simulator needs has to be committed
+        run: |
+          missing=""
+          for file in simulator/sim_config.c simulator/sim_config.h simulator/build-release.sh \
+              simulator/tests/smoke.py tools/version/gen_version.sh common/ud3core/version_base.h \
+              common/ud3core/version_info.h; do
+            [ -f "$file" ] || missing="$missing $file"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Not in this commit:$missing. Without them there is no simulator Teslaterm can start."
+            exit 1
+          fi
+      # The compiler; build-release.sh checks its SHA-256 when it downloads it. A release always downloads it anew
+      - name: Cache Zig
+        if: github.event_name != 'release'
+        uses: actions/cache@v4
+        with:
+          path: simulator/build/zig
+          key: zig-simulator-0.13.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Build
+        env:
+          RELEASE: ${{ github.event_name == 'release' && '--release' || '' }}
+        run: |
+          sh simulator/build-release.sh $RELEASE x86_64-linux
+          for target in aarch64-linux x86_64-macos aarch64-macos; do
+            sh simulator/build-release.sh $RELEASE "$target" ||
+              echo "::warning::The simulator for $target could not be built"
+          done
+      - name: The programs have to be this release's
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          for manifest in simulator/build/release/*.json; do
+            built="$(jq -r '.build + " v" + .version' "$manifest")"
+            if [ "$built" != "release $TAG" ]; then
+              echo "::error::$manifest says \"$built\", expected \"release $TAG\" (the tag has to be vMAJOR.MINOR.PATCH)"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unchecked-simulators
+          path: simulator/build/release/
+          if-no-files-found: error
+          retention-days: 1
+  check:
+    name: Start ${{ matrix.target }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: x86_64-linux, runner: ubuntu-latest, optional: false}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm, optional: true}
+          - {target: x86_64-macos, runner: macos-15-intel, optional: true}
+          - {target: aarch64-macos, runner: macos-latest, optional: true}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.optional }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unchecked-simulators
+          path: programs
+      - name: Start it and talk to it
+        env:
+          PROGRAM: programs/ud3sim-${{ matrix.target }}
+        run: |
+          # (Artifacts don't keep the permission to run)
+          chmod +x "$PROGRAM"
+          python3 simulator/tests/smoke.py "$PROGRAM"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator-${{ matrix.target }}
+          path: |
+            programs/ud3sim-${{ matrix.target }}
+            programs/ud3sim-${{ matrix.target }}.json
+          if-no-files-found: error
+  attach:
+    name: Attach to the release
+    if: github.event_name == 'release'
+    needs: check
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: simulator-*
+          path: programs
+          merge-multiple: true
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" programs/ud3sim-* --clobber

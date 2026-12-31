@@ -51,9 +51,12 @@ static void loadNewProgramm(uint32_t channel, uint32_t programm){
     while(1){
         
         //is the map uninialized?
-        if(currHeader->listEntries == 0 || currHeader->listEntries == 0xff){
+        if(MAPPER_IS_END_HEADER(currHeader)){
             //yes map is not initialized => we reached the end
             break;
+            
+        //a program without note ranges: skip it (it used to end the search, so every later program played DEFMAP)
+        }else if(currHeader->listEntries == 0){
             
         //does this header match the program number we are looking for?
         }else if(currHeader->programNumberStart <= programm && currHeader->programNumberEnd >= programm){
@@ -107,6 +110,34 @@ void Mapper_programmChangeHandler(uint32_t channel, uint32_t programm){
     loadNewProgramm(channel, programm);
 }
 
+uint32_t Mapper_getNoteVolume(uint32_t baseVolume, uint32_t flags, uint32_t channel, uint32_t velocity){
+    uint32_t volume = baseVolume;
+
+    //check which volume effects are enabled and apply them
+    if(flags & MAP_ENA_DAMPER){
+        volume *= MidiProcessor_getDamperVolume(channel);
+        volume /= MIDI_VOLUME_MAX;
+    }
+
+    if(flags & MAP_ENA_STEREO){
+        volume *= MidiProcessor_getStereoVolume(channel);
+        volume /= MIDI_VOLUME_MAX;
+    }
+
+    if(flags & MAP_ENA_VOLUME){
+        volume *= MidiProcessor_getVolume(channel);
+        volume /= MIDI_VOLUME_MAX;
+
+        volume *= velocity;
+        volume /= MIDI_VOLUME_MAX;
+    }
+
+    //midi_volumescale: on the finished note volume, before VMS. Clipped here, so the envelope of a loud note keeps its
+    //shape and only the quieter notes come up
+    volume = volume * configuration.midi_volumescale / 100;
+    return volume > MAX_VOL ? MAX_VOL : volume;
+}
+
 void Mapper_noteOnEventHandler(uint32_t output, uint32_t note, uint32_t velocity, uint32_t channel, uint32_t programm){
     //does the map loaded still match the one required?
     if(channelMap[channel] == 0 || (channelMap[channel]->programNumberStart > programm || channelMap[channel]->programNumberEnd < programm)){
@@ -140,37 +171,21 @@ void Mapper_noteOnEventHandler(uint32_t output, uint32_t note, uint32_t velocity
         return;
     }
     
-    //yes! now prepare the data for VMS
+    //yes! the voices of this note-on glide from the ones of the previous note-on on the channel (portamento)
+    VMSW_beginNoteOn(output, channel, note);
+    
+    //now prepare the data for VMS
     for(uint32_t i = 0; i < requestedVoiceCount; i++){
         MAPTABLE_DATA_t *data = &(entries[i]->data);
         
         //TODO maybe add an offset to this in the map?
         uint32_t targetOnTime_us = param.pw;
     
-        volatile uint32_t targetVolume = (MAX_VOL * data->targetOT) / MAPPER_VOLUME_MAX;
-        uint32_t baseVolume = targetVolume;
+        uint32_t baseVolume = (MAX_VOL * data->targetOT) / MAPPER_VOLUME_MAX;
+        uint32_t targetVolume = Mapper_getNoteVolume(baseVolume, data->flags, channel, velocity);
         
         volatile uint32_t targetFrequency = 0;
 
-
-        //check which volume effects are enabled and apply them
-        if(data->flags & MAP_ENA_DAMPER){
-            targetVolume *= MidiProcessor_getDamperVolume(channel);
-            targetVolume /= MIDI_VOLUME_MAX;
-        }
-
-        if(data->flags & MAP_ENA_STEREO){
-            targetVolume *= MidiProcessor_getStereoVolume(channel);
-            targetVolume /= MIDI_VOLUME_MAX;
-        }
-
-        if(data->flags & MAP_ENA_VOLUME){
-            targetVolume *= MidiProcessor_getVolume(channel);
-            targetVolume /= MIDI_VOLUME_MAX;
-                    
-            targetVolume *= velocity;
-            targetVolume /= MIDI_VOLUME_MAX;
-        }
 
         if(data->flags & MAP_ENA_EQ){
             //meh this needs to happen after VMS
@@ -182,27 +197,18 @@ void Mapper_noteOnEventHandler(uint32_t output, uint32_t note, uint32_t velocity
         if((data->flags & MAP_FREQ_MODE) == FREQ_MODE_OFFSET){
             //octave offset mode
             int16_t currNote = note + data->noteFreq;
-            if(currNote > 127 || currNote < 1) return;
+            if(currNote > 127 || currNote < 1) continue; //only this range (return also silenced overlapping ones)
             targetFrequency = MidiProcessor_noteToFrequency_dHz(currNote);
         }else{
             //fixed frequency mode
             targetFrequency = data->noteFreq * 10;
         }
 
-        if(data->flags & MAP_ENA_PORTAMENTO){
-            /*
-             * portamento will be handled differently in this version:
-             * 
-             * instead of using a VMS_LIN block with a custom slope to shift the frequency around we will instead add another frequency offset: portamentoFactor
-             * this will scale the frequency between frequencyTarget and lastFrequency across a value range between 1 and 0
-             * 
-             * A new portamento block will then be a VMS_LIN of portamentoFactor
-             */
-            
-            //TODO ?
-        }
+        //portamento (MAP_ENA_PORTAMENTO): VMSW_startNote glides from the previous note on the channel with a factor
+        //portamento (1 = the previous pitch, 0 = this note's pitch). The map's own block on portamento drives it, or
+        //without one the automatic block VMS_DEFAULT_PORTAMENTO (0..porta_max ms from CC 5)
         
-        VMSW_startNote(output, data->startblockID, note, channel, targetOnTime_us, targetVolume, targetFrequency, data->flags, baseVolume, velocity);
+        VMSW_startNote(output, data->startblockID, note, channel, targetOnTime_us, targetVolume, targetFrequency, data->flags, baseVolume, velocity, i);
     }
 }
 

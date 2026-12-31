@@ -38,6 +38,8 @@
 #include "helper/nvm.h"
 #include "NoteMapper.h"
 #include "VMS.h"
+#include "VMSWrapper.h"
+#include "SignalGenerator.h"
 
 typedef struct {
     uint32_t id;
@@ -126,7 +128,7 @@ static uint8_t vms_readback_step(void) {
 	if (vms_readback_phase == VMS_RB_MAPS) {
 		MAPTABLE_HEADER_t *map = (MAPTABLE_HEADER_t *)vms_readback_map;
 		if ((uintptr_t)map + sizeof(MAPTABLE_HEADER_t) > map_end ||
-		    map->listEntries == 0 || map->listEntries == 0xff) {
+		    MAPPER_IS_END_HEADER(map)) { //a program without note ranges is sent (as a header without entries)
 			vms_readback_phase = VMS_RB_FLUSH;
 			return 1;
 		}
@@ -225,6 +227,13 @@ void min_vms(uint8_t *min_payload, uint8_t len_payload){
     uint8_t packet_type = *min_payload;
     min_payload++;
     len_payload--;
+    
+    //Running blocks point straight into the VMS flash these frames rewrite (a row is written at a page change or at
+    //the flush, so also during map frames): stop every note before each write frame
+    if(packet_type >= VMS_WRT_BLOCK && packet_type <= VMS_WRT_FLUSH){
+        VMSW_panicHandler();
+        SigGen_killAudio();
+    }
     
     switch (packet_type){
         case VMS_CMD_READBACK:

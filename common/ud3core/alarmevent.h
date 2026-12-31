@@ -50,6 +50,8 @@ typedef struct __alarms__ {
 	char* message;          /**< Alarm message (flash or heap) */
 	uint32_t timestamp;     /**< Timestamp in milliseconds since boot */
 	uint32_t value;         /**< Optional numeric value (ALM_NO_VALUE if unused) */
+	uint16_t divider;       /**< The value is value / divider (1: a whole number) */
+	uint8_t unit;           /**< Unit of the value (TT_UNIT_*, TT_UNIT_NONE: none) */
 } ALARMS;
 
 
@@ -82,6 +84,24 @@ void alarm_push_c(uint8_t level, char* message, uint16_t len, int32_t value);
  * If queue is full, oldest alarm is removed to make space.
  */
 void alarm_push(uint8_t level, const char* message, int32_t value);
+
+/**
+ * @brief Push alarm with a scaled value and its unit, e.g. a telemetry value (tt.n.temp1: value, divider, unit)
+ * @param level Priority level (ALM_PRIO_INFO/WARN/ALARM/CRITICAL)
+ * @param message Message string (must be in flash or static storage)
+ * @param value Raw value; the real value is value / divider
+ * @param divider Divider of the value (1: a whole number)
+ * @param unit Unit of the value (TT_UNIT_*)
+ */
+void alarm_push_scaled(uint8_t level, const char* message, int32_t value, uint16_t divider, uint8_t unit);
+
+/**
+ * @brief An alarm's value as decimal text ("53.2" for 532 with divider 10)
+ * @param out Buffer for the text
+ * @param size Size of the buffer
+ * @param alm The alarm (its value must not be ALM_NO_VALUE)
+ */
+void alarm_format_value(char *out, uint32_t size, const ALARMS *alm);
 
 /**
  * @brief Get number of alarms in queue

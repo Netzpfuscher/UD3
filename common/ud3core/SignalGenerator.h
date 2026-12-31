@@ -119,6 +119,7 @@
         int32_t enabled;            /**< Voice enabled (1) or silent (0) */
         int32_t limitedEnabled;     /**< Voice enabled after safety/limit checks */
         int32_t noiseAmplitude;     /**< White noise amplitude (SID noise waveform) */
+        int32_t noiseDepth;         /**< Scale of the noise's random period offset, Q15 (SIGGEN_NOISE_DEPTH_FULL = 1) */
         int32_t alreadyTriggered;   /**< Flag to prevent double-triggering in same period */
         
         /* ===== Pulse Parameters ===== */
@@ -140,6 +141,12 @@
         /* ===== Burst Parameters ===== */
         int32_t burstPeriod;        /**< Burst on+off period in task ticks (0 = disabled) */
         int32_t burstOt;            /**< Burst on-time in task ticks */
+
+        /* ===== Pulse-counted burst (VMS known value burstLength, SigGen_setBurstVMS) ===== */
+        int32_t pulseBurstLength;   /**< Main pulses per burst (0 = off: continuous) */
+        int32_t pulseBurstLeft;     /**< Main pulses of the burst still to fire. At 0 the voice is quiet, the note stays */
+        int32_t pulseBurstUsed;     /**< A burst was written since the note started: counter is the time until the voice
+                                         may fire again (it keeps running while the voice is quiet or off) */
     } SigGen_voiceData_t;
 
     /**
@@ -239,15 +246,6 @@
      * @return On-time in microseconds
      */
     uint32_t SigGen_volumeToOT(uint32_t volume);
-    
-    /**
-     * @brief Parameter change callback for siggen config
-     * @param params Parameter table
-     * @param index Index of changed parameter
-     * @param handle Terminal handle for error messages
-     * @return pdTRUE to accept change, pdFALSE to reject
-     */
-    uint8_t callback_siggen(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle);
 
     /* ===== Global Controls ===== */
     
@@ -323,7 +321,54 @@
      * @param burstOff_us Burst off-time in microseconds
      */
     void SigGen_setVoiceVMS(uint32_t voice, uint32_t enabled, int32_t pulseWidth, int32_t volume, int32_t frequencyTenths, int32_t noiseAmplitude, int32_t burstOn_us, int32_t burstOff_us);
-    
+
+    /** @brief Noise depth of 100 %: the random period offset as large as noiseAmplitude gives it (Q15) */
+    #define SIGGEN_NOISE_DEPTH_FULL 32768
+
+    /**
+     * @brief Depth of a VMS voice's noise (the VMS noise percentage), for its next SigGen_setVoiceVMS() calls
+     *
+     * The random offset added to each period of a noisy voice is scaled by depth: SIGGEN_NOISE_DEPTH_FULL = as before
+     * (the full offset noiseAmplitude gives), half of it = half the offset. The ontime raise of noisy voices (x1.5 at
+     * full depth) is scaled the same way. A noiseAmplitude of 0 is no noise whatever the depth.
+     *
+     * @param voice Voice index (0-5)
+     * @param depth 0..SIGGEN_NOISE_DEPTH_FULL (larger values are taken as full)
+     */
+    void SigGen_setNoiseDepthVMS(uint32_t voice, uint32_t depth);
+
+    /**
+     * @brief Pulse-counted burst of a VMS voice (known value burstLength)
+     *
+     * pulses > 0: the voice fires that many main pulses and is then quiet (the note stays, its blocks keep running).
+     * Written again (also during a burst) a new burst starts; its first pulse comes no sooner than one period after
+     * the voice's last one. 0: burst off, the voice plays continuously again.
+     *
+     * @param voice Voice index (0-5)
+     * @param pulses Main pulses per burst (0 = off)
+     */
+    void SigGen_setBurstVMS(uint32_t voice, uint32_t pulses);
+
+    /**
+     * @brief Clear the pulse-counted burst of a voice for a new note (burst off, timebase reset)
+     * @param voice Voice index (0-5)
+     */
+    void SigGen_clearBurstVMS(uint32_t voice);
+
+    /** @brief SigGen_getBurstState: no pulse-counted burst (burst off, continuous) */
+    #define SIGGEN_BURST_NONE 0
+    /** @brief SigGen_getBurstState: a pulse-counted burst still has pulses to fire (HyperVoice pulse included) */
+    #define SIGGEN_BURST_RUNNING 1
+    /** @brief SigGen_getBurstState: the pulse-counted burst is over, the voice is quiet */
+    #define SIGGEN_BURST_OVER 2
+
+    /**
+     * @brief State of a voice's pulse-counted burst
+     * @param voice Voice index (0-5)
+     * @return SIGGEN_BURST_NONE, SIGGEN_BURST_RUNNING or SIGGEN_BURST_OVER
+     */
+    uint32_t SigGen_getBurstState(uint32_t voice);
+
     /* ===== Safety and Limiting ===== */
     
     /**

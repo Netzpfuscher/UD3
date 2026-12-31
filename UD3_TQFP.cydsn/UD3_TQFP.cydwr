@@ -2145,6 +2145,7 @@
       <Data key="8ecba497-612c-422e-8426-91832f4dc07d" value="GD2B" />
       <Data key="9ddc42ab-facd-495c-962a-8d45bfc4862c" value="Vdriver" />
       <Data key="13d5721e-017e-4f36-866d-01a4b6a3504a" value="Ibus" />
+      <Data key="21d66b3d-9f6f-48b1-8cd4-d8a814013b92" value="CL_DAC_Out" />
       <Data key="42a69613-7e63-4dba-a260-65eb97f2b91b" value="digipot_data" />
       <Data key="52f31aa9-2f0a-497d-9a1f-1424095e13e6" value="LED_int" />
       <Data key="56ba5125-3143-4766-89f3-e551bc17bfa5" value="debug_int_out" />
@@ -2179,6 +2180,7 @@
       <Data key="b60e25fe-ee6a-4fa7-aeaa-467084b2568d" value="fiber_tx" />
       <Data key="beca5e2d-f70f-4900-a4db-7eca1ed3126e/8b77a6c4-10a0-4390-971c-672353e2a49c" value="USBUART_1_Dm" />
       <Data key="beca5e2d-f70f-4900-a4db-7eca1ed3126e/618a72fc-5ddd-4df5-958f-a3d55102db42" value="USBUART_1_Dp" />
+      <Data key="cc3bcd7e-5dc0-48ea-9bf6-6aa082be1ada" value="CL_DAC_Out" />
       <Data key="d5c222a8-f340-47f3-b3e2-82b5110cc0f6" value="TRIG" />
       <Data key="d1817f9f-1083-43a0-873b-9935f73c2a53" value="TP4" />
       <Data key="d014246a-d030-4c03-ba26-33fd0ae0fe88" value="VB3" />
@@ -5581,6 +5583,11 @@
         <Data key="Port Format" value="4,2" />
       </Group>
     </Group>
+    <Group key="21d66b3d-9f6f-48b1-8cd4-d8a814013b92">
+      <Group key="0">
+        <Data key="Port Format" value="3,1" />
+      </Group>
+    </Group>
     <Group key="42a69613-7e63-4dba-a260-65eb97f2b91b">
       <Group key="0">
         <Data key="Port Format" value="4,5" />
@@ -5792,6 +5799,9 @@
       </Group>
       <Group key="b1db877c-9dfd-4400-a351-2f7b40c83b5f">
         <Data key="0" value="131771052770711059" />
+      </Group>
+      <Group key="cc3bcd7e-5dc0-48ea-9bf6-6aa082be1ada">
+        <Data key="0" value="134428525048411905" />
       </Group>
       <Group key="efe99b71-ea8e-4255-954e-cd80c2ccf46e">
         <Data key="0" value="131771052677377797" />

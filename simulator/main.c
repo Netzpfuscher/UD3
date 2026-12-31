@@ -82,9 +82,11 @@
 #include "tasks/tsk_min.h"
 #include "tasks/tsk_hwGauge.h"
 #include "tasks/tsk_duty.h"
+#include "tasks/tsk_hypervisor.h"
 #include "tsk_sim.h"
 #include "tsk_audio.h"
 #include "nvm.h"
+#include "sim_config.h"
 
 void vAssertCalled( const char * const pcFileName, unsigned long ulLine );
 
@@ -127,8 +129,9 @@ static BaseType_t xTraceRunning = pdTRUE;
 
 /*-----------------------------------------------------------*/
 
-int main( void )
+int main( int argc, char ** argv )
 {
+    sim_parse_args(argc, argv);
     /* Do not include trace code when performing a code coverage analysis. */
 
     console_init();
@@ -151,7 +154,9 @@ int main( void )
     null_handle->port = &null_port;
     null_handle->print = stream_printf;
     console_print("EEPROM load...\n");
+    sim_config_load(null_handle);
     eeprom_load(null_handle);
+    sim_config_start_task();
    
     console_print("DMA init...\n");
 	initialize_DMA();		  //sets up all DMA channels
@@ -196,6 +201,8 @@ int main( void )
         tsk_hwGauge_init();
     }
 	
+    tsk_hypervisor_Start();  //as on the UD3: bus autostart (only if autostart=1), fault reset
+
 	console_print("Simulation init...\n");
 	tsk_sim_Start();
 	tsk_audio_Start();

@@ -63,6 +63,7 @@ uint8 tsk_fault_initVar = 0u;
 #include "tsk_priority.h"
 #include "tsk_analog.h"
 #include "interrupter.h"
+#include "qcw.h"
 
 /* `#END` */
 /* ------------------------------------------------------------------------ */
@@ -74,23 +75,129 @@ uint8 tsk_fault_initVar = 0u;
 /* `#START USER_TASK_LOCAL_CODE` */
 
 TimerHandle_t xWD_Timer;
+
+/*
+ * watchdog 0 ("link pause"): once a host has sent a keepalive (MIN_ID_WD), link silence for watchdog_timeout pauses the
+ * output (interrupter_linkPause: no kill bit, no fault) and the next keepalive resumes it. A terminal that never sends
+ * keepalives is never paused. When that host closes its last terminal, what runs stops (WD_sessionEnd). Not in the
+ * legacy mode (autostart with an external interrupter): there watchdog 0 does nothing, as it always did. Pause and
+ * resume both run in vWD_Timer_Callback (timer task), never at the same time. The external input always stays on.
+ * watchdog 1: link silence sets the kill bit, and so does that host closing its last terminal, at once.
+ */
+static volatile uint8_t WD_armed = 0;       //a keepalive came in since the host session began
+static volatile uint8_t WD_linkBack = 0;    //keepalive while paused: the timer task resumes the output
+static volatile uint8_t WD_hostLeft = 0;    //watchdog 1, the host closed its last terminal: the timer task sets the kill bit
+
+static uint8_t WD_pauseMode(void){
+    return !configuration.watchdog && !(configuration.autostart && configuration.ext_interrupter);
+}
+
+static TickType_t WD_period(void){
+    TickType_t ticks = configuration.watchdog_timeout / portTICK_PERIOD_MS;
+    return ticks ? ticks : 1;
+}
+
 SYSFAULT sysfault;
+volatile uint8_t charge_blocked = 0;   //set by tsk_analog (charge_timeout), here so that every build links it
 uint32_t switch_without_fb = 0;
+
+//comms LED blink (led_com_packet): one one-shot timer runs the on phase, then the off phase of each period
+#define LED_COM_IDLE    0
+#define LED_COM_LIT     1   //on phase running
+#define LED_COM_DARK    2   //off phase running
+static TimerHandle_t xLED_com_Timer = NULL;
+static volatile uint8_t led_com_phase = LED_COM_IDLE;
+static volatile uint8_t led_com_more = 0;  //a packet came in during the running period
+static TickType_t led_com_t0 = 0;           //start of the running period: the phases end on its grid, no drift
+
+static TickType_t led_com_until(TickType_t end){   //ticks from now to end, at least 1 (if the timer task was late)
+    int32_t d = (int32_t)(TickType_t)(end - xTaskGetTickCount());
+    return d < 1 ? 1 : (TickType_t)d;
+}
+
+static void led_com_stop(void){           //timer queue full: give up this blink rather than stay lit
+    taskENTER_CRITICAL();
+    LED_com_Write(LED_OFF);
+    led_com_phase = LED_COM_IDLE;
+    taskEXIT_CRITICAL();
+}
+
+static void vLED_com_Timer_Callback(TimerHandle_t xTimer){
+    TickType_t next = 0;
+    taskENTER_CRITICAL();
+    if(led_com_phase == LED_COM_LIT){
+        LED_com_Write(LED_OFF);
+        led_com_phase = LED_COM_DARK;
+        next = led_com_until(led_com_t0 + pdMS_TO_TICKS(LED_COM_ON_MS + LED_COM_OFF_MS));
+    }else if(led_com_more){                //period over, more traffic: the next period follows straight on
+        led_com_more = 0;
+        LED_com_Write(LED_ON);
+        led_com_phase = LED_COM_LIT;
+        led_com_t0 += pdMS_TO_TICKS(LED_COM_ON_MS + LED_COM_OFF_MS);
+        next = led_com_until(led_com_t0 + pdMS_TO_TICKS(LED_COM_ON_MS));
+    }else{
+        led_com_phase = LED_COM_IDLE;
+    }
+    taskEXIT_CRITICAL();
+    if(next && xTimerChangePeriod(xTimer, next, 0) != pdPASS) led_com_stop();  //also starts it
+}
+
+void led_com_packet(void){
+    if(xLED_com_Timer == NULL) return;     //fault task not started yet: the LED is still on from the boot
+    uint8_t start = 0;
+    taskENTER_CRITICAL();                  //called from the MIN and the USB task, the timer callback runs in a third
+    if(led_com_phase == LED_COM_IDLE){
+        LED_com_Write(LED_ON);
+        led_com_phase = LED_COM_LIT;
+        led_com_more = 0;
+        led_com_t0 = xTaskGetTickCount();
+        start = 1;
+    }else{
+        led_com_more = 1;
+    }
+    taskEXIT_CRITICAL();
+    if(start && xTimerChangePeriod(xLED_com_Timer, pdMS_TO_TICKS(LED_COM_ON_MS), 0) != pdPASS) led_com_stop();
+}
 
 
 void WD_enable(uint8_t enable){
     if(xWD_Timer!=NULL){
-        if(enable){
-            xTimerStart(xWD_Timer,10);
-        }else{  
+        //xTimerChangePeriod applies a changed watchdog_timeout at once (and starts the timer)
+        xTimerChangePeriod(xWD_Timer, WD_period(), 10);
+        //watchdog 0: the timer only runs during a host session with keepalives
+        if(!enable && !(WD_armed && WD_pauseMode())){
             xTimerStop(xWD_Timer,10);
         }
     } 
 }
 
 void WD_reset(){
-    if(xWD_Timer!=NULL && configuration.watchdog){
+    if(xWD_Timer==NULL) return;
+    WD_armed = 1;
+    if(interrupter_linkPaused){
+        //the link is back: the timer task resumes the output at once
+        WD_linkBack = 1;
+        xTimerChangePeriod(xWD_Timer, 1, 0);
+    }else if(configuration.watchdog || WD_pauseMode()){
         xTimerStart(xWD_Timer,0);
+    }
+}
+
+void WD_sessionEnd(uint8_t hostLeft){
+    //no link pause any more without new keepalives. A terminal that never sent any stops nothing when it closes
+    uint8_t left = hostLeft && WD_armed;
+    WD_armed = 0;
+    WD_linkBack = 0;
+    if(xWD_Timer != NULL && !configuration.watchdog) xTimerStop(xWD_Timer, 0);
+    if(!hostLeft){
+        WD_hostLeft = 0;
+        interrupter_linkEnd();          //kill reset: a paused output doesn't come back by itself
+    }else if(left && configuration.watchdog){
+        QCW_delete_timer();             //as kill set: no ramp by itself after the kill reset
+        WD_hostLeft = 1;
+        if(xWD_Timer != NULL) xTimerChangePeriod(xWD_Timer, 1, 10);     //the kill bit, as after the timeout, but now
+    }else if(left && WD_pauseMode()){
+        interrupter_linkHostLeft();     //what runs stops
     }
 }
 
@@ -238,14 +345,30 @@ void handle_skipped_pulses(){
 }
 
 void vWD_Timer_Callback(TimerHandle_t xTimer){
-    if(sysfault.watchdog==0){
-        alarm_push(ALM_PRIO_CRITICAL, "WD: Watchdog triggered", ALM_NO_VALUE);
+    if(WD_linkBack){
+        WD_linkBack = 0;
+        interrupter_linkResume();
+        //watch the link again with the full timeout
+        if(configuration.watchdog || (WD_armed && WD_pauseMode())) xTimerChangePeriod(xTimer, WD_period(), 0);
+        return;
     }
+    if(!configuration.watchdog){
+        if(WD_armed && WD_pauseMode()){
+            interrupter_linkPause();
+            //again after the next timeout without keepalives: a note that came in meanwhile is silenced too
+            xTimerReset(xTimer,0);
+        }
+        return;
+    }
+    if(sysfault.watchdog==0){
+        alarm_push(ALM_PRIO_CRITICAL, WD_hostLeft ? "WD: Host left, kill bit set" : "WD: Watchdog triggered", ALM_NO_VALUE);
+    }
+    WD_hostLeft = 0;
     sysfault.watchdog = 1;
     interrupter1_control_Control = 0;
     interrupter_kill();
     tsk_midi_kill();
-    xTimerReset(xTimer,0);
+    xTimerChangePeriod(xTimer, WD_period(), 0);     //not just a reset: the period is 1 tick after the host left
 }
 
 /* `#END` */
@@ -270,8 +393,10 @@ void tsk_fault_TaskProc(void *pvParameters) {
 	 */
 	/* `#START TASK_INIT_CODE` */
     
-    xWD_Timer = xTimerCreate("WD-Tmr", configuration.watchdog_timeout / portTICK_PERIOD_MS, pdFALSE,(void * ) 0, vWD_Timer_Callback);
-    
+    xWD_Timer = xTimerCreate("WD-Tmr", WD_period(), pdFALSE,(void * ) 0, vWD_Timer_Callback);
+    LED_com_Write(LED_OFF);     //on since the boot (main.c); from now on it flashes per received packet
+    xLED_com_Timer = xTimerCreate("LED-Tmr", pdMS_TO_TICKS(LED_COM_ON_MS), pdFALSE, (void * ) 0, vLED_com_Timer_Callback);
+
     WD_enable(configuration.watchdog);
     reset_fault();
     alarm_push(ALM_PRIO_INFO, "TASK: Fault started", ALM_NO_VALUE);
@@ -282,7 +407,6 @@ void tsk_fault_TaskProc(void *pvParameters) {
         
 		handle_UVLO();
         handle_FAULT();
-        LED_com_Write(LED_OFF);
         handle_no_fb();
         handle_skipped_pulses();
 		/* `#END` */

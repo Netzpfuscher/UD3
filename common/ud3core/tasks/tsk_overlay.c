@@ -66,6 +66,7 @@
 #include "ZCDtoPWM.h"
 #include "TTerm.h"
 #include "SignalGenerator.h"
+#include "interrupter.h"
 
 
 
@@ -102,7 +103,7 @@ void init_telemetry(){
     tt.n.grid_i.offset = 0;
     tt.n.grid_i.unit = TT_UNIT_A;
     tt.n.grid_i.divider = 10;
-    tt.n.grid_i.high_res = pdFALSE;
+    tt.n.grid_i.high_res = pdTRUE;  /* divider 10: only the 32-bit gauge config carries it */
     tt.n.grid_i.resend_time = TT_FAST;
     tt.n.grid_i.chart = TT_NO_TELEMETRY;
     tt.n.grid_i.gauge = TT_NO_TELEMETRY;
@@ -112,8 +113,8 @@ void init_telemetry(){
     tt.n.fres.min = 0;
     tt.n.fres.max = 500;
     tt.n.fres.offset = 0;
-    tt.n.fres.unit = TT_UNIT_Hz;
-    tt.n.fres.divider = 1000;
+    tt.n.fres.unit = TT_UNIT_kHz;   /* value in 0.1 kHz (tsk_fault.c handle_no_fb) */
+    tt.n.fres.divider = 10;
     tt.n.fres.high_res = pdTRUE;
     tt.n.fres.resend_time = TT_SLOW;
     tt.n.fres.chart = TT_NO_TELEMETRY;
@@ -238,7 +239,7 @@ void init_telemetry(){
     tt.n.tx_datarate.max = 57600;
     tt.n.tx_datarate.offset = 0;
     tt.n.tx_datarate.unit = TT_UNIT_NONE;
-    tt.n.tx_datarate.divider = 0;
+    tt.n.tx_datarate.divider = 1;
     tt.n.tx_datarate.high_res = pdTRUE;
     tt.n.tx_datarate.resend_time = TT_FAST;
     tt.n.tx_datarate.chart = TT_NO_TELEMETRY;
@@ -250,7 +251,7 @@ void init_telemetry(){
     tt.n.rx_datarate.max = 57600;
     tt.n.rx_datarate.offset = 0;
     tt.n.rx_datarate.unit = TT_UNIT_NONE;
-    tt.n.rx_datarate.divider = 0;
+    tt.n.rx_datarate.divider = 1;
     tt.n.rx_datarate.high_res = pdTRUE;
     tt.n.rx_datarate.resend_time = TT_FAST;
     tt.n.rx_datarate.chart = TT_NO_TELEMETRY;
@@ -279,6 +280,17 @@ void init_telemetry(){
     tt.n.grid_scale.resend_time = TT_FAST;
     tt.n.grid_scale.chart = TT_NO_TELEMETRY;
     tt.n.grid_scale.gauge = TT_NO_TELEMETRY;
+
+    tt.n.primary_rms.name = "Primary_RMS";
+    tt.n.primary_rms.value = 0;
+    tt.n.primary_rms.min = 0;
+    tt.n.primary_rms.offset = 0;
+    tt.n.primary_rms.unit = TT_UNIT_A;
+    tt.n.primary_rms.divider = 10;
+    tt.n.primary_rms.high_res = pdTRUE;
+    tt.n.primary_rms.resend_time = TT_FAST;
+    tt.n.primary_rms.chart = TT_NO_TELEMETRY;
+    tt.n.primary_rms.gauge = TT_NO_TELEMETRY;
     
     recalc_telemetry_limits();
     
@@ -346,6 +358,7 @@ void telemetry_layout_apply(void){
 void recalc_telemetry_limits(){
     tt.n.batt_v.max = configuration.r_top / 1000;
     tt.n.primary_i.max = ((5000ul * configuration.ct1_ratio) / configuration.ct1_burden)/100;
+    tt.n.primary_rms.max = tt.n.primary_i.max;
     tt.n.bus_v.max = configuration.r_top / 1000;
     tt.n.temp1.max = configuration.temp1_max;
     tt.n.temp2.max = configuration.temp2_max;
@@ -500,7 +513,7 @@ void show_overlay_400ms(TERMINAL_HANDLE * handle) {
 
         if(portM->term_mode!=PORT_TERM_MQTT){
             send_status(tt.n.bus_status.value!=BUS_OFF,
-                        param.synth == SYNTH_TR,
+                        param.synth == SYNTH_TR && !interrupter_linkPaused,  //paused for link silence: no TR now
                         configuration.ps_scheme!=AC_NO_RELAY_BUS_SCHEME,
                         (tsk_fault_is_fault()) ? 1 : 0,
                         handle);

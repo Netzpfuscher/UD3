@@ -1,0 +1,84 @@
+# The PC preview engine (preview/): the firmware's synth code as WebAssembly, which Teslaterm plays previews with.
+#
+# Every push and pull request: builds it, plays a note on it and keeps ud3synth.wasm and ud3synth.json as the artifact
+# "preview-engine", so a firmware change that breaks it is seen at once.
+# A release is published (tools/release.ps1 describes how one is made): builds it from the release's tag and attaches the
+# two files to the release. Teslaterm downloads them from there for coils that run exactly this release. The firmware
+# files of the release are not touched.
+#
+# GitHub runs the workflow file of the commit in question: a release only gets the engine if its tag is on a commit
+# that has this file and preview/.
+name: Preview engine
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build and check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # All tags and commits: the version is made from the nearest tag (tools/version/gen_version.sh)
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The compiler; build.js checks its SHA-256 when it downloads it. A release always downloads it anew
+      - name: Cache Zig
+        if: github.event_name != 'release'
+        uses: actions/cache@v4
+        with:
+          path: preview/.zig
+          key: zig-0.13.0-${{ runner.os }}-${{ runner.arch }}
+      - name: Build
+        if: github.event_name != 'release'
+        run: node preview/build.js
+      - name: Build for the release
+        if: github.event_name == 'release'
+        run: node preview/build.js --release
+      - name: Play a note
+        run: node preview/test/smoke.js
+      - name: The engine has to be this release's
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          built="$(node -p "const m = require('./preview/build/ud3synth.json'); m.build + ' v' + m.version")"
+          if [ "$built" != "release $TAG" ]; then
+            echo "::error::Built \"$built\", expected \"release $TAG\" (the tag has to be vMAJOR.MINOR.PATCH)"
+            exit 1
+          fi
+      - name: Upload the engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-engine
+          path: |
+            preview/build/ud3synth.wasm
+            preview/build/ud3synth.json
+          if-no-files-found: error
+  attach:
+    name: Attach to the release
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-engine
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" ud3synth.wasm ud3synth.json --clobber

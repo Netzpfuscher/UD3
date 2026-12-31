@@ -221,19 +221,7 @@ static void telemetry_relayout(void) {
 }
 
 static const char *telemetry_unit_name(uint8_t unit) {
-	switch (unit) {
-		case TT_UNIT_V: return "V";
-		case TT_UNIT_A: return "A";
-		case TT_UNIT_W: return "W";
-		case TT_UNIT_Hz: return "Hz";
-		/* UTF-8 degree sign; the wire format carries arbitrary UTF-8 strings. */
-		case TT_UNIT_C: return "\xC2\xB0" "C";
-		case TT_UNIT_kW: return "kW";
-		case TT_UNIT_RPM: return "RPM";
-		case TT_UNIT_PERCENT: return "%";
-		case TT_UNIT_mV: return "mV";
-		default: return "";
-	}
+	return tt_unit_text(unit);
 }
 
 uint8_t min_telemetry_unregister(min_telemetry_entry_t *entry) {

@@ -49,6 +49,9 @@ uint8_t EEPROM_1_Write_Row(uint8_t row, uint8_t * buffer);
 uint16_t byte_cnt;
 /** @brief Flag indicating EEPROM dataset validation status */
 static uint8_t dataset_not_valid = pdFALSE;
+/** @brief Config parameters the last EEPROM_read_conf didn't find in the dataset (added by a firmware update) */
+static uint8_t missing_params[EEPROM_MAX_MISSING];
+static uint8_t missing_count = 0;
 
 /** @brief EEPROM read byte macro */
 #define EEPROM_READ_BYTE(x) EEPROM_1_ReadByte(x)
@@ -210,6 +213,18 @@ uint8_t updateDefaultFunction(parameter_entry * params, char * newValue, uint8_t
  * - Green for values
  * - White for labels and help text
  */
+/** @brief Compares two parameter names alphabetically, ignoring case (like strcasecmp) */
+static int param_name_cmp(const char * a, const char * b){
+    while (*a && *b) {
+        char ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+        char cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+        if (ca != cb) return ca - cb;
+        a++;
+        b++;
+    }
+    return (unsigned char)*a - (unsigned char)*b;
+}
+
 void print_param_helperfunc(parameter_entry * params, uint8_t param_size, TERMINAL_HANDLE * handle, uint8_t param_type){
 	/** @brief Column positions for parameter display */
 	#define COL_A 9   /**< Parameter name column */
@@ -224,8 +239,20 @@ void print_param_helperfunc(parameter_entry * params, uint8_t param_size, TERMIN
     ttprintf("| Value");
     TERM_sendVT100Code(handle, _VT100_CURSOR_SET_COLUMN, COL_C);
     ttprintf("| Text\r\n");
-    for (current_parameter = 0; current_parameter < param_size; current_parameter++) {
-        if(params[current_parameter].parameter_type==param_type && params[current_parameter].visible){
+    //Printed in alphabetical order (ignoring case), whatever the order of the table (which is the flash layout):
+    //each round picks the smallest name after the one printed last
+    const char * last_name = NULL;
+    while (1) {
+        int16_t next = -1;
+        for (uint8_t i = 0; i < param_size; i++) {
+            if (params[i].parameter_type != param_type || !params[i].visible) continue;
+            if (last_name != NULL && param_name_cmp(params[i].name, last_name) <= 0) continue;
+            if (next < 0 || param_name_cmp(params[i].name, params[next].name) < 0) next = i;
+        }
+        if (next < 0) break;
+        current_parameter = (uint8_t)next;
+        last_name = params[next].name;
+        {
             TERM_sendVT100Code(handle, _VT100_CURSOR_SET_COLUMN, COL_A);
             ttprintf("\033[36m%s", params[current_parameter].name);
 
@@ -752,12 +779,42 @@ void EEPROM_write_conf(parameter_entry * params, uint8_t param_size, uint16_t ee
 }
 
 /**
+ * @brief Config parameters the last EEPROM_read_conf didn't find in the dataset
+ * @param indices Filled with their indices in the parameter array (may be NULL)
+ * @return Number of missing parameters (at most EEPROM_MAX_MISSING)
+ */
+uint8_t EEPROM_missing_params(const uint8_t ** indices){
+    if(indices != NULL) *indices = missing_params;
+    return missing_count;
+}
+
+/**
  * @brief Check if EEPROM dataset is valid
  * @return pdTRUE if dataset has errors, pdFALSE if valid
  */
 uint8_t EEPROM_not_valid(){   
 	return dataset_not_valid;
 }
+
+#ifndef BOOT
+/** @brief Config parameters a firmware update removed: an older dataset may still hold them, they are skipped without a warning */
+static const char * const EEPROM_retired_params[] = {
+    "minDutyOffset",    //replaced by min_music_pw
+};
+
+/**
+ * @brief Check whether a dataset entry belongs to a removed config parameter
+ * @param id The entry's 4 hash bytes, as stored
+ * @return pdTRUE if it is one of EEPROM_retired_params
+ */
+static uint8_t EEPROM_is_retired(const uint8_t * id){
+    for(uint8_t n = 0; n < sizeof(EEPROM_retired_params) / sizeof(EEPROM_retired_params[0]); n++){
+        uint32_t hash = djb_hash(EEPROM_retired_params[n]);
+        if((uint8_t)hash == id[0] && (uint8_t)(hash>>8) == id[1] && (uint8_t)(hash>>16) == id[2] && (uint8_t)(hash>>24) == id[3]) return pdTRUE;
+    }
+    return pdFALSE;
+}
+#endif
 
 /**
  * @brief Read configuration parameters from EEPROM
@@ -769,11 +826,13 @@ uint8_t EEPROM_not_valid(){
  * Validates magic header (0x00 0xC0 0xFF 0xEE), reads parameters by
  * matching djb2 hash, checks parameter sizes, and reports errors for:
  * - Missing magic header (old or corrupt dataset)
- * - Unknown parameter IDs in EEPROM
+ * - Unknown parameter IDs in EEPROM (not the removed ones in EEPROM_retired_params)
  * - Parameter size mismatches (code/EEPROM mismatch)
- * - Missing parameters (code has new params not in EEPROM)
  * 
- * Sets dataset_not_valid flag if any errors detected.
+ * Parameters missing from the dataset (added by a firmware update) keep their defaults and are no error;
+ * EEPROM_missing_params lists them.
+ * 
+ * Sets dataset_not_valid flag if any errors detected (an unknown ID only warns).
  */
 void EEPROM_read_conf(parameter_entry * params, uint8_t param_size, uint16_t eeprom_offset ,TERMINAL_HANDLE * handle){
     uint16_t addr=eeprom_offset;
@@ -782,6 +841,7 @@ void EEPROM_read_conf(parameter_entry * params, uint8_t param_size, uint16_t eep
     uint16_t param_count=0;
     uint16_t change_count=0;
     uint8_t change_flag=0;
+    missing_count = 0;
         if(((uint32_t)addr + DATASET_BYTES) > CY_EEPROM_SIZE) return;
         for(int i=0;i<DATASET_BYTES;i++){
             data[i] = EEPROM_READ_BYTE(addr);
@@ -841,6 +901,7 @@ void EEPROM_read_conf(parameter_entry * params, uint8_t param_size, uint16_t eep
         
         if(current_parameter == param_size){
             #ifndef BOOT
+            if(EEPROM_is_retired(data)) continue;   //a removed parameter: skipped above, no warning
             alarm_push(ALM_PRIO_WARN, "EEPROM: Found unknown ID", data[0]);
             ttprintf("WARNING: Unknown param ID %i found in EEPROM\r\n", data[0]);
             #endif
@@ -867,11 +928,16 @@ void EEPROM_read_conf(parameter_entry * params, uint8_t param_size, uint16_t eep
                 addr += data[4];
             }
             if(!found_param){
+                //not in the dataset (a parameter added by a firmware update): it keeps its default and is no fault.
+                //EEPROM_missing_params lists it, the caller writes the dataset again with it
+                if(missing_count < EEPROM_MAX_MISSING){
+                    missing_params[missing_count++] = current_parameter;
+                }else{
+                    dataset_not_valid = pdTRUE; //too many to list: a dataset of something else, not an older one
+                }
                 #ifndef BOOT
-                alarm_push(ALM_PRIO_WARN, "EEPROM: Found unknown parameter", current_parameter);
-                ttprintf("WARNING: Param [%s] not found in EEPROM\r\n",params[current_parameter].name);
+                ttprintf("Param [%s] not in EEPROM, default kept\r\n",params[current_parameter].name);
                 #endif
-                dataset_not_valid = pdTRUE;
             }
         }
     }

@@ -119,6 +119,54 @@ cli_config configuration;
 /** @brief Global runtime parameter instance */
 cli_parameter param;
 
+/** @brief Highest hw_rev value this firmware knows (2 = 3.1c) */
+#define HW_REV_MAX 2
+
+/**
+ * @brief Revision the board reports with its straps (VB0-VB5), as an hw_rev value
+ * @return 1..HW_REV_MAX: the board reports this revision (hw_rev is fixed to it);
+ *         0: none reported (no straps grounded: 3.0 / 3.1a, and QFN boards, which have no straps);
+ *         0xFF: straps read a value this firmware doesn't know (hw_rev stays editable)
+ */
+static uint8_t hw_rev_from_board(void){
+    uint8_t bits = SYS_detect_hw_rev();
+    if(bits == 0) return 0;
+    return bits <= HW_REV_MAX ? bits : 0xFF;
+}
+
+/** @brief The board reports a known revision: hw_rev is fixed to it */
+static uint8_t hw_rev_locked(void){
+    uint8_t rev = hw_rev_from_board();
+    return rev != 0 && rev != 0xFF;
+}
+
+uint8_t cli_param_refused(const parameter_entry * p, TERMINAL_HANDLE * handle){
+    if(p->value == &configuration.hw_rev && hw_rev_locked()){
+        TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_RED);
+        ttprintf("The board reports revision %s; hw_rev cannot be changed\r\n", SYS_get_rev_string(hw_rev_from_board()));
+        TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_WHITE);
+        return pdTRUE;
+    }
+    return pdFALSE;
+}
+
+/**
+ * @brief After loading the EEPROM: a revision the board reports wins over the stored hw_rev
+ *
+ * The stored value is corrected with the next "eeprom save" (or the rewrite for missing parameters).
+ * @param announce pdTRUE at start-up: one info alarm when the stored value is replaced or the straps are unknown
+ */
+static void hw_rev_apply_board(uint8_t announce){
+    uint8_t rev = hw_rev_from_board();
+    if(rev == 0xFF){
+        if(announce) alarm_push(ALM_PRIO_INFO, "HW: Unknown board revision bits, hw_rev is used as set", SYS_detect_hw_rev());
+        return;
+    }
+    if(rev == 0 || configuration.hw_rev == rev) return;
+    if(announce) alarm_push(ALM_PRIO_INFO, "HW: hw_rev in the EEPROM replaced by the revision the board reports", configuration.hw_rev);
+    configuration.hw_rev = rev;
+}
+
 /**
  * @brief UART invert option values
  */
@@ -144,6 +192,8 @@ void init_config(){
     configuration.max_qcw_pw = 1000;
     configuration.max_tr_current = 400;
     configuration.min_tr_current = 100;
+    configuration.softstart_current = 0;
+    configuration.softstart_time = 50;
     configuration.max_qcw_current = 300;
     configuration.temp1_max = 40;
     configuration.temp2_max = 40;
@@ -173,6 +223,7 @@ void init_config(){
     configuration.ct2_offset = 0;
     configuration.ct2_current = 0;
     configuration.chargedelay = 1000;
+    configuration.charge_timeout = 10;
     configuration.ivo_uart = UART_IVO_NONE;
     configuration.ext_interrupter = 0;
     configuration.pca9685 = 0;
@@ -180,7 +231,8 @@ void init_config(){
     configuration.ivo_led = 0;
     configuration.uvlo_analog = 0;
     
-    configuration.SigGen_minOtOffset = 0;
+    configuration.min_music_pw = 0;
+    configuration.midi_volumescale = 120;
     
     configuration.min_fb_current = 25;
     
@@ -188,11 +240,16 @@ void init_config(){
     configuration.compressor_sustain = 44;
     configuration.compressor_release = 20;
     configuration.compressor_maxDutyOffset = 64;
+    configuration.compressor_on = 1;
 
     // Every pan plays at full volume (the values the firmware had fixed before)
     configuration.stereo_position = 64;
     configuration.stereo_width = 127;
     configuration.stereo_slope = 127;
+
+    // Glide time at MIDI CC 5 = 127 (portamento)
+    configuration.porta_max = 300;
+    configuration.porta_mode = 0;
     
     configuration.ntc_b = 3977;
     configuration.ntc_r25 = 10000;
@@ -201,18 +258,19 @@ void init_config(){
     
     configuration.vdrive = 15.0f;
     
-    configuration.hw_rev = SYS_detect_hw_rev();
+    /* The revision the board reports; none: 0 (3.0 / 3.1a); unknown straps: the newest known, which is how the raw
+     * strap value used to act (the code only tests hw_rev > 0 and < 2) */
+    configuration.hw_rev = hw_rev_from_board() == 0xFF ? HW_REV_MAX : hw_rev_from_board();
     configuration.autostart = pdFALSE;
     
     configuration.drive_factor = 1.0f;
 
     configuration.grid_fuse = 0;
-    configuration.grid_voltage = 230;
-    configuration.grid_phases = 1;
-    configuration.grid_pf = 60;
+    configuration.grid_breaker = GRID_BREAKER_B;
+    configuration.grid_supply = GRID_SUPPLY_SINGLE;
+    configuration.grid_form = 0;
     configuration.grid_margin = 80;
-    configuration.grid_eff = 95;
-    configuration.grid_i2t_time = 5;
+    configuration.prim_rms_tau = 30;
     grid_regulator_reset();
 
     for(uint8_t i = 0; i < N_GAUGES; i++){
@@ -299,6 +357,8 @@ parameter_entry confparam[] = {
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"max_qcw_pw"      , configuration.max_qcw_pw      , 0      ,5000   ,100    ,callback_ConfigFunction     ,"Maximum QCW PW [ms]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"max_tr_current"  , configuration.max_tr_current  , 0      ,8000   ,0      ,callback_TTupdateFunction   ,"Maximum TR current [A]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"min_tr_current"  , configuration.min_tr_current  , 0      ,8000   ,0      ,callback_ConfigFunction     ,"Minimum TR current [A]")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"softstart_current"      , configuration.softstart_current      , 0      ,8000   ,0      ,callback_TTupdateFunction   ,"Soft start: TR current limit at the start of a pulse [A], at most max_tr_current, 0=off")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"softstart_time"         , configuration.softstart_time         , 5      ,10000  ,0      ,callback_PWFunction         ,"Soft start: time until a pulse gets its full current limit [uSec]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"max_qcw_current" , configuration.max_qcw_current , 0      ,8000   ,0      ,callback_TTupdateFunction   ,"Maximum QCW current [A]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"temp1_max"       , configuration.temp1_max       , 0      ,100    ,0      ,callback_TTupdateFunction   ,"Max temperature 1 [*C]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"temp2_max"       , configuration.temp2_max       , 0      ,100    ,0      ,NULL                        ,"Max temperature 2 [*C]")
@@ -324,6 +384,7 @@ parameter_entry confparam[] = {
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"temp2_mode"      , configuration.temp2_mode      , 0      ,4      ,0      ,NULL                        ,"TH2 setpoint mode  0=disabled 1=FAN 3=Relay3 4=Relay4")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"ps_scheme"       , configuration.ps_scheme       , 0      ,5      ,0      ,callback_ConfigFunction     ,"Power supply scheme")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"charge_delay"    , configuration.chargedelay     , 1      ,60000  ,0      ,callback_ConfigFunction     ,"Delay for the charge relay [ms]")  
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"charge_timeout"  , configuration.charge_timeout  , 0      ,255    ,0      ,NULL                        ,"Stop charging if the bus is still below 20V after this time [s] 0=off")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"autotune_s"      , configuration.autotune_s      , 1      ,32     ,0      ,NULL                        ,"Number of samples for Autotune")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"ud_name"         , configuration.ud_name         , 0      ,0      ,0      ,NULL                        ,"Name of the Coil [15 chars]")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"baudrate"        , configuration.baudrate        , 1200   ,4000000,0      ,callback_baudrateFunction   ,"Serial baudrate")
@@ -338,27 +399,30 @@ parameter_entry confparam[] = {
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"ntc_idac"        , configuration.idac            , 0      ,2000   ,0      ,callback_ntc                ,"iDAC measured [uA]")
     ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"d_factor"        , configuration.drive_factor    , 0      ,10     ,0      ,callback_ConfigFunction     ,"Factor for drive voltage measurement")
     ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"hwGauge_cfg"     , hwGauges.rawData              , 0      ,0      ,0      ,callback_hwGauge            ,"gauge configs, configure with the \"hwGauge\" command")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"vdrive"          , configuration.vdrive          , 10     ,24     ,0      ,callback_ConfigFunction     ,"Change Vdrive voltage (digipot)")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"vdrive"          , configuration.vdrive          , 10     ,24     ,0      ,callback_ConfigFunction     ,"Gate drive voltage (needs the R-DAC fitted)")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"ivo_led"         , configuration.ivo_led         , 0      ,1      ,0      ,callback_ivoLED             ,"LED invert option")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"uvlo_analog"     , configuration.uvlo_analog     , 0      ,32000  ,1000   ,NULL                        ,"UVLO from ADC 0=GPIO UVLO")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"hw_rev"          , configuration.hw_rev          , 0      ,2      ,0      ,callback_ConfigFunction     ,"Hardware revision 0=3.0-3.1a 1=3.1b 2=3.1c")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"hw_rev"          , configuration.hw_rev          , 0      ,2      ,0      ,callback_ConfigFunction     ,"Hardware revision 0=3.0-3.1a 1=3.1b 2=3.1c (fixed when the board reports it)")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"autostart"       , configuration.autostart       , 0      ,1      ,0      ,NULL                        ,"Autostart")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"min_fb_current"  , configuration.min_fb_current  , 0      ,255    ,0      ,callback_ConfigFunction     ,"Current at which to switch to feedback")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"minDutyOffset"   , configuration.SigGen_minOtOffset  , 0      ,100    ,0      ,callback_siggen         ,"Minimum pulsewidth in percent of maximum pulsewidth")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"min_music_pw"    , configuration.min_music_pw    , 0      ,1000   ,0      ,NULL                        ,"Shortest pulse of a sounding MIDI/SID note [uSec], at most max_tr_pw, 0=off")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"midi_volumescale", configuration.midi_volumescale, 100    ,200    ,0      ,NULL                        ,"Volume of all MIDI notes before their VMS envelope [%], clipped at full volume, 100=unchanged")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_attac"      , configuration.compressor_attac  , 0      ,255    ,0      ,NULL                      ,"Compressor Attac Setting")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_sustain"    , configuration.compressor_sustain  , 0      ,255    ,0      ,NULL                    ,"Compressor Sustain Setting")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_release"    , configuration.compressor_release  , 0      ,255    ,0      ,NULL                    ,"Compressor Release Setting")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_dutyOffset" , configuration.compressor_maxDutyOffset  , 0      ,255    ,0      ,NULL              ,"Maximum Dutycycle offset before hard limit")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"comp_on"         , configuration.compressor_on   , 0      ,1      ,0      ,NULL                        ,"Duty compressor 1=on 0=off (no compression, the comp_ settings are kept; comp_attac 0 is off too)")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"porta_max"       , configuration.porta_max       , 1      ,2000   ,0      ,NULL                        ,"Glide time at MIDI CC 5 = 127 (portamento), ms")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"porta_mode"      , configuration.porta_mode      , 0      ,1      ,0      ,NULL                        ,"Portamento: 0 = every note glides, 1 = only notes that follow the previous one within the glide time")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"stereo_pos"      , configuration.stereo_position , 0      ,127    ,0      ,callback_stereo             ,"Stereo position 0=left 64=centre 127=right")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"stereo_width"    , configuration.stereo_width    , 0      ,127    ,0      ,callback_stereo             ,"Pan steps around the position at full volume")
     ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"stereo_slope"    , configuration.stereo_slope    , 1      ,127    ,0      ,callback_stereo             ,"Volume drop per pan step outside the width [of 127]")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_fuse"       , configuration.grid_fuse       , 0      ,200    ,0      ,callback_GridFunction       ,"Grid fuse rating [A RMS], 0=disabled")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_voltage"    , configuration.grid_voltage    , 100    ,600    ,0      ,callback_GridFunction       ,"Nominal grid voltage [V RMS]")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_phases"     , configuration.grid_phases     , 1      ,3      ,0      ,callback_GridFunction       ,"Grid phases (1 or 3)")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_pf"         , configuration.grid_pf         , 10     ,100    ,100    ,callback_GridFunction       ,"Grid power factor (0.01, 60=0.60)")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_margin"     , configuration.grid_margin     , 10     ,100    ,0      ,callback_GridFunction       ,"Continuous limit [% of fuse]")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_eff"        , configuration.grid_eff        , 50     ,100    ,0      ,callback_GridFunction       ,"Rectifier/driver efficiency [%]")
-    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_i2t_time"   , configuration.grid_i2t_time   , 1      ,60     ,0      ,callback_GridFunction       ,"I2t trip time at 150% fuse [s]")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_fuse"       , configuration.grid_fuse       , 0      ,200    ,0      ,callback_GridFunction       ,"Breaker/fuse rating per phase [A], 0=limiter off")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_breaker"    , configuration.grid_breaker    , 0      ,4      ,0      ,callback_GridFunction       ,"Breaker type 0=A 1=B 2=C 3=D (IEC 60898) 4=US (UL 489)")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_supply"     , configuration.grid_supply     , 0      ,2      ,0      ,callback_GridFunction       ,"Supply 0=single phase 1=single phase doubler 2=three phase")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_form"       , configuration.grid_form       , 0      ,250    ,100    ,callback_GridFunction       ,"Line current form factor vs sine, 0=typical for supply")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"grid_margin"     , configuration.grid_margin     , 10     ,100    ,0      ,callback_GridFunction       ,"Continuous limit [% of breaker rating]")
+    ADD_PARAM(PARAM_CONFIG  ,pdTRUE ,"prim_rms_tau"    , configuration.prim_rms_tau    , 1      ,600    ,10     ,NULL                        ,"Primary RMS current averaging time [s]")
     ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g0"         , configuration.telemetry_gauge[0], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 0 assignment (0=none)")
     ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g1"         , configuration.telemetry_gauge[1], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 1 assignment (0=none)")
     ADD_PARAM(PARAM_CONFIG  ,pdFALSE,"tele_g2"         , configuration.telemetry_gauge[2], 0      ,N_TELE ,0      ,NULL                        ,"Telemetry gauge 2 assignment (0=none)")
@@ -377,11 +441,52 @@ uint8_t get_conf_size(void) {
 }
 
 /**
+ * @brief Writes the dataset again when the load found config parameters it didn't have (added by a firmware update)
+ *
+ * They keep their defaults; afterwards the EEPROM holds the stored values plus them, so the next start finds
+ * everything. Not when the dataset had errors (those stay a fault until "eeprom save"). One info alarm names them.
+ * @param handle Terminal handle for output messages
+ */
+static void eeprom_add_missing(TERMINAL_HANDLE * handle){
+    const uint8_t * missing;
+    uint8_t count = EEPROM_missing_params(&missing);
+    if(count == 0 || EEPROM_not_valid()) return;
+
+    EEPROM_1_UpdateTemperature();
+    EEPROM_write_conf(confparam, PARAM_SIZE(confparam), 0, handle);
+
+    //"EEPROM updated: added porta_max = 300 (default), stereo_pos = 64 (default)"
+    char message[160];
+    char value[96];
+    uint32_t len = snprintf(message, sizeof(message), "EEPROM updated: added");
+    for(uint8_t i = 0; i < count; i++){
+        //"name;value;type;size;min;max" -> "name = value"
+        print_param_buffer(value, confparam, missing[i]);
+        char * sep = strchr(value, ';');
+        if(sep == NULL) continue;
+        *sep = '\0';
+        char * end = strchr(sep + 1, ';');
+        if(end != NULL) *end = '\0';
+        int32_t n = snprintf(message + len, sizeof(message) - len, "%s %s = %s (default)", i ? "," : "", value, sep + 1);
+        if(n < 0 || len + n >= sizeof(message) - 16){
+            snprintf(message + len, sizeof(message) - len, " and %u more", (unsigned)(count - i));
+            len = strlen(message);
+            break;
+        }
+        len += n;
+    }
+    ttprintf("%s\r\n", message);
+    alarm_push_c(ALM_PRIO_INFO, message, strlen(message), ALM_NO_VALUE);
+}
+
+/**
  * @brief Load configuration from EEPROM and apply all settings
  * @param handle Terminal handle for output messages
  */
 void eeprom_load(TERMINAL_HANDLE * handle){
     EEPROM_read_conf(confparam, PARAM_SIZE(confparam) ,0,handle);
+    hw_rev_apply_board(pdTRUE);
+    eeprom_add_missing(handle);
     if(param.offtime<3) param.offtime=3;
     update_ivo();
     update_visibilty();
@@ -423,6 +528,8 @@ void update_visibilty(void){
     }
     
     set_visibility(confparam, CONF_SIZE, "vdrive", configuration.hw_rev > 0 ? pdTRUE : pdFALSE);   
+    //fixed by the board: not offered as a setting (the "hwrev" command and the hw_rev feature still show it)
+    set_visibility(confparam, CONF_SIZE, "hw_rev", hw_rev_locked() ? pdFALSE : pdTRUE);
 
 }
 
@@ -544,12 +651,19 @@ uint8_t callback_TTupdateFunction(parameter_entry * params, uint8_t index, TERMI
         if(configuration.max_tr_current>max_current_cmp) configuration.max_tr_current = max_current_cmp;
         if(configuration.max_qcw_current>max_current_cmp) configuration.max_qcw_current = max_current_cmp;
     }
+    //the soft start level can't be above the maximum current
+    if(configuration.softstart_current > configuration.max_tr_current){
+        ttprintf("Warning: softstart_current is limited to max_tr_current (%uA)\r\n", configuration.max_tr_current);
+        configuration.softstart_current = configuration.max_tr_current;
+    }
     uint8 sfflag = system_fault_Read();
     
     sysflt_set(pdTRUE); //halt tesla coil operation during updates!
     
     configure_ZCD_to_PWM();
-    
+    //external interrupter: its compare 2 (soft start on or off) is only written by interrupter_update_ext()
+    if(configuration.ext_interrupter) interrupter_update_ext();
+
     system_fault_Control = sfflag;
 
     recalc_telemetry_limits();
@@ -683,11 +797,12 @@ uint8_t callback_ConfigFunction(parameter_entry * params, uint8_t index, TERMINA
  * @brief Callback for grid limiter parameters
  *
  * Restarts the limiter so a changed fuse/voltage does not retain a stale
- * trip or duty scale. "grid_phases" is normalised to 1 or 3.
+ * trip or current scale. A "grid_form" below 1.00 is raised to 1.00 (0 = typical).
  */
 uint8_t callback_GridFunction(parameter_entry * params, uint8_t index, TERMINAL_HANDLE * handle){
-    if(configuration.grid_phases != 1 && configuration.grid_phases != 3){
-        configuration.grid_phases = 1;
+    //Below 1.00 the line current would be less than a sine's: not possible, so it means "typical"
+    if(configuration.grid_form != 0 && configuration.grid_form < 100){
+        configuration.grid_form = 100;
     }
     grid_regulator_reset();
     return 1;
@@ -882,6 +997,7 @@ uint8_t CMD_calib(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
  * @return TERM_CMD_EXIT_SUCCESS
  */
 uint8_t CMD_features(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
+	version_update();
 	for (uint8_t i = 0; i < sizeof(version)/sizeof(char*); i++) {
        send_features(version[i],handle); 
     }
@@ -958,7 +1074,10 @@ uint8_t CMD_udkill(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
     }else if(strcmp(args[0], "reset") == 0){
         interrupter_unkill();
         reset_fault();
+        charge_blocked = 0;     //after a charge_timeout trip: the bus may charge again (autostart too)
         grid_regulator_reset();
+        WD_sessionEnd(0);       //ends a link pause (watchdog 0): TR and QCW repeat stay off
+        interrupter_restoreExt();   //the kill bit switched the external input off
         sysflt_clr(pdTRUE); 
         TERM_sendVT100Code(handle, _VT100_FOREGROUND_COLOR, _VT100_GREEN);
     	ttprintf("Killbit reset\r\n");
@@ -982,6 +1101,8 @@ uint8_t CMD_grid(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
     }
     if(argCount && strcmp(args[0], "reset") == 0){
         grid_regulator_reset();
+        //the fuse fault is only set by the grid limiter's trips (the killbit stays: "kill reset")
+        sysfault.fuse = 0;
         ttprintf("Grid limiter reset\r\n");
         return TERM_CMD_EXIT_SUCCESS;
     }
@@ -997,15 +1118,17 @@ uint8_t CMD_grid(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
     uint16_t scale = grid_regulator_get_scale();
     const char *state = grid_regulator_is_tripped() ? "TRIPPED" : (scale < 1000 ? "LIMITING" : "OK");
     int32_t grid_i = tt.n.grid_i.value;
+    int32_t bus_i = tsk_analog_bus_i_avg_dA();
+    uint16_t form = grid_regulator_form_x100();
 
     ttprintf("Grid limiter: %s\r\n", state);
-    ttprintf("Fuse: %uA  %uV  %u phase(s)  PF %u.%02u  margin %u%%  eff %u%%\r\n",
-             configuration.grid_fuse, configuration.grid_voltage, configuration.grid_phases,
-             configuration.grid_pf / 100, configuration.grid_pf % 100,
-             configuration.grid_margin, configuration.grid_eff);
-    ttprintf("I_est: %i.%iA  P_dc: %iW  scale: %u.%u%%  I2t: %i%%\r\n",
-             grid_i / 10, grid_i % 10, tt.n.avg_power.value,
-             scale / 10, scale % 10, tt.n.i2t_i.value);
+    ttprintf("Breaker: %s %uA, %s, margin %u%%\r\n", grid_regulator_breaker_name(), configuration.grid_fuse,
+             grid_regulator_supply_name(), configuration.grid_margin);
+    ttprintf("Form factor: %u.%02u%s\r\n", form / 100, form % 100, configuration.grid_form ? "" : " (typical)");
+    ttprintf("Bus current (average): %i.%iA\r\n", bus_i / 10, bus_i % 10);
+    ttprintf("Line current per phase: %i.%iA RMS (%i%% of rating)\r\n", grid_i / 10, grid_i % 10,
+             (int)(configuration.grid_fuse ? (grid_i * 10) / configuration.grid_fuse : 0));
+    ttprintf("Current limit: %u.%u%% of max_tr_current  Breaker heat: %i%% of trip\r\n", scale / 10, scale % 10, tt.n.i2t_i.value);
     return TERM_CMD_EXIT_SUCCESS;
 }
 
@@ -1065,6 +1188,8 @@ uint8_t CMD_set(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
 	for (uint8_t current_parameter = 0; current_parameter < sizeof(confparam) / sizeof(parameter_entry); current_parameter++) {
 		if (strcmp(args[0], confparam[current_parameter].name) == 0) {
 			//parameter name found:
+
+			if (cli_param_refused(&confparam[current_parameter], handle)) return TERM_CMD_EXIT_SUCCESS;
 
 			if (updateDefaultFunction(confparam, args[1],current_parameter, handle)){
                 if(confparam[current_parameter].callback_function){
@@ -1130,6 +1255,8 @@ uint8_t CMD_eeprom(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args) {
         
 	}else if(strcmp(args[0], "load") == 0){
 		EEPROM_read_conf(confparam, PARAM_SIZE(confparam) ,0,handle);
+        hw_rev_apply_board(pdFALSE);
+        eeprom_add_missing(handle);
         telemetry_layout_apply();
         
         configure_interrupter();
@@ -1494,6 +1621,13 @@ uint8_t CMD_hwrev(TERMINAL_HANDLE * handle, uint8_t argCount, char ** args){
     uint8_t rev = SYS_detect_hw_rev();
     
     ttprintf("Hardware revision bits: %u = %s\r\n", rev, SYS_get_rev_string(rev));
+    if(hw_rev_locked()){
+        ttprintf("Reported by the board: hw_rev is fixed to it\r\n");
+    }else if(rev){
+        ttprintf("Not a revision this firmware knows: hw_rev is used as set\r\n");
+    }else{
+        ttprintf("The board reports no revision: hw_rev is used as set\r\n");
+    }
     
 
     return TERM_CMD_EXIT_SUCCESS;

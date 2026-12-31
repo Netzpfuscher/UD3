@@ -48,6 +48,7 @@
  
 
 #define AC_PRECHARGE_TIMEOUT 100  //!< Timeout for AC precharge detection (cycles)
+#define BUS_CHARGED_MIN_V 20      //!< Bus voltage [V] a charged bus must be above (end of charge, undervoltage, charge_timeout)
 
 /** @name Power Supply Schemes
  * Bus voltage control/precharge schemes
@@ -177,6 +178,11 @@ adc_sample_t* tsk_analog_get_readable_buffer();
  * @return Voltage in mV
  */
 uint16_t read_driver_mv();
+
+/**
+ * @brief Average rectified bus current (CT2, between rectifier and bus capacitors) in 0.1 A
+ */
+int32_t tsk_analog_bus_i_avg_dA(void);
 
 /**
  * @brief Recalculate driver top resistor with correction factor

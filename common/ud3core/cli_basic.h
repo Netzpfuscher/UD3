@@ -236,9 +236,21 @@ void EEPROM_write_conf(parameter_entry * params, uint8_t param_size, uint16_t ee
  * @param handle Terminal handle for output
  * 
  * Loads PARAM_CONFIG parameters from EEPROM. Validates magic header,
- * checks parameter sizes, and reports errors for missing or mismatched parameters.
+ * checks parameter sizes, and reports errors for mismatched parameters. Parameters missing from the dataset keep
+ * their defaults (EEPROM_missing_params).
  */
 void EEPROM_read_conf(parameter_entry * params, uint8_t param_size, uint16_t eeprom_offset ,TERMINAL_HANDLE * handle);
+
+/** @brief Most config parameters EEPROM_read_conf lists as missing from the dataset; more make the dataset invalid */
+#define EEPROM_MAX_MISSING 32
+
+/**
+ * @brief Config parameters the last EEPROM_read_conf didn't find in the dataset (added by a firmware update; they
+ *        keep their defaults)
+ * @param indices Filled with their indices in the parameter array (may be NULL)
+ * @return Number of missing parameters
+ */
+uint8_t EEPROM_missing_params(const uint8_t ** indices);
 
 /**
  * @brief Check if EEPROM dataset is valid

@@ -1194,5 +1194,15 @@ void TERM_killProgramm(TERMINAL_HANDLE * handle){
 #ifdef TERM_ENABLE_STARTUP_TEXT
 const char TERM_startupText1[] = "  _   _   ___    ____    _____              _\r\n | | | | |   \\  |__ /   |_   _|  ___   ___ | |  __ _\r\n | |_| | | |) |  |_ \\     | |   / -_) (_-< | | / _` |";
 const char TERM_startupText2[] = "  \\___/  |___/  |___/     |_|   \\___| /__/ |_| \\__,_|\r\n";
+#if defined(__has_include)
+#if __has_include("version_info.h")
+#include "version_info.h"
+#endif
+#endif
+#ifdef UD3_FW_DESCRIPTION
+/* firmware version (version_info.h) and one build time for the whole build */
+const char TERM_startupText3[] = "\tUD3 firmware " UD3_FW_DESCRIPTION "\r\n\tBuild: " UD3_BUILD_DATE " - " UD3_BUILD_TIME "\r\n";
+#else
 const char TERM_startupText3[] = "\tBuild: " __DATE__ " - " __TIME__ "\r\n";
+#endif
 #endif   

@@ -431,6 +431,7 @@ static void handle_app_frame(struct min_context *self, uint8_t id_control, uint3
 
 		min_debug_print("Incoming app frame seq=%d, id=%d, payload len=%d\r\n",
 						seq, id_control & ID_MASK, payload_len);
+		min_rx_frame_is_transport = true;
 		min_application_handler(id_control & ID_MASK, payload, payload_len, self->port);
 	} else {
 		self->transport_fifo.sequence_mismatch_drop++;
@@ -440,6 +441,8 @@ static void handle_app_frame(struct min_context *self, uint8_t id_control, uint3
 #endif /* TRANSPORT_PROTOCOL */
 
 /* ── RX frame dispatch ────────────────────────────────────────────────── */
+
+bool min_rx_frame_is_transport = true;
 
 static void valid_frame_received(struct min_context *self)
 {
@@ -465,11 +468,13 @@ static void valid_frame_received(struct min_context *self)
 		if (id_control & ID_TRANSPORT_BIT) {
 			handle_app_frame(self, id_control, seq, payload, payload_len, now);
 		} else {
+			min_rx_frame_is_transport = false;
 			min_application_handler(id_control & ID_MASK, payload, payload_len, self->port);
 		}
 		break;
 	}
 #else
+	min_rx_frame_is_transport = true; /* Can't tell without the transport protocol: treat it as a host frame. */
 	min_application_handler(id_control & ID_MASK, payload, payload_len, self->port);
 #endif
 }

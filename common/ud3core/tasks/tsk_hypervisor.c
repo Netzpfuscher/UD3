@@ -57,7 +57,8 @@ void tsk_hypervisor_task(void *pvParameters) {
             bus_autostart_time = BUS_AUTOSTART_TIME;
         }
         
-        if(bus_command == BUS_COMMAND_OFF && tsk_fault_is_fault() == 0){
+        //no autostart after a charge_timeout trip (shorted bus) until bus on or kill reset
+        if(bus_command == BUS_COMMAND_OFF && tsk_fault_is_fault() == 0 && !charge_blocked){
             bus_autostart_time -= HYPERVISOR_CHECK_TIME;
             if(bus_autostart_time < 0) bus_autostart_time = 0;
         }

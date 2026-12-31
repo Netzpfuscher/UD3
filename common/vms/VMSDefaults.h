@@ -34,4 +34,12 @@ extern const VMS_Block_t VMS_DEFAULT_SUSTAIN;
  */
 extern const VMS_Block_t VMS_DEFAULT_ATTAC;
 
+/**
+ * @brief Automatic portamento block (VMS_BLOCKID_DEFPORTAMENTO)
+ *
+ * VMS_LIN on portamento from 1000000 to 0, slope portamentoSpeed (variable param1), every VMS_PORTAMENTO_PERIOD_MS (5 ms),
+ * INVERTED.
+ */
+extern const VMS_Block_t VMS_DEFAULT_PORTAMENTO;
+
 #endif

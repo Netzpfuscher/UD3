@@ -97,6 +97,7 @@ typedef struct {
 	uint16 min_tr_prd;           /**< Minimum transient period (unused in current code) */
 	uint8 min_tr_cl_dac_val;    /**< Minimum transient current limit DAC value (0-255) */
 	uint8 diff_tr_cl_dac_val;   /**< Difference between max and min current limits */
+	uint8 softstart_cl_dac_val;        /**< Soft start current limit DAC value (0 = soft start off) */
 	uint16_t idc_ma_count;       /**< DC current measurement scaling factor (mA per ADC count) */
 	uint16_t ct2_offset_cnt;     /**< CT2 offset in ADC counts (for voltage measurement mode) */
 } parameters;

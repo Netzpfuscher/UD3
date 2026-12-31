@@ -14,6 +14,8 @@
 
 #include <math.h>
 
+#include "FreeRTOS.h"
+#include "task.h"
 #include "MidiProcessor.h"
 #include "SignalGenerator.h"
 #include "VMS.h"
@@ -44,6 +46,8 @@ void MidiProcessor_init(){
     }
     
     channelDescriptors = pvPortMalloc(sizeof(MidiChannelDescriptor_t)*MIDI_CHANNELCOUNT);
+    //cleared first: resetChannelData doesn't set every field (programm, the program before the first program change)
+    memset(channelDescriptors, 0, sizeof(MidiChannelDescriptor_t)*MIDI_CHANNELCOUNT);
     for(uint32_t i = 0; i < MIDI_CHANNELCOUNT; i++){
         resetChannelData(i);
     }
@@ -65,8 +69,16 @@ uint32_t MidiProcessor_getBendFactor(uint32_t channel){
     return channelDescriptors[channel].bendFactor;
 }
 
+uint32_t MidiProcessor_getSustainUpTime(uint32_t channel){
+    return channelDescriptors[channel].sustainUpTime;
+}
+
+//volume with the damper pedal down, of MIDI_VOLUME_MAX: 76/127 = 60 %. It was 0xd3 = 211, which the mapper uses as
+//211/127 = x1.66 (louder)
+#define MIDIPROC_DAMPER_VOLUME 76
+
 uint32_t MidiProcessor_getDamperVolume(uint32_t channel){
-    return channelDescriptors[channel].parameters[MIDI_CC_DAMPER_PEDAL] ? 0xd3 : MIDI_VOLUME_MAX;
+    return channelDescriptors[channel].parameters[MIDI_CC_DAMPER_PEDAL] ? MIDIPROC_DAMPER_VOLUME : MIDI_VOLUME_MAX;
 }
 
 uint32_t MidiProcessor_getVolume(uint32_t channel){
@@ -112,6 +124,41 @@ void MidiProcessor_resetMidi(){
     }
 }
 
+//RP-015 "Reset All Controllers" for one channel. Notes, program, bank, volume (CC 7), pan (CC 10), portamento time
+//(CC 5), effect and sound controllers and the RPN values (bend range) stay. The firmware keeps no channel or poly pressure
+void MidiProcessor_resetControllers(uint32_t channel){
+    if(channel >= MIDI_CHANNELCOUNT) return;
+    MidiChannelDescriptor_t * descriptor = &channelDescriptors[channel];
+    
+    descriptor->parameters[MIDI_CC_MODULATION] = 0;
+    descriptor->parameters[MIDI_CC_EXPRESSION] = 127;
+    
+    //pedals up: notes only the sustain pedal still holds are released by VMS at its next run (it reads CC 64, like for
+    //a pedal-up message)
+    if(descriptor->parameters[MIDI_CC_SUSTAIN_PEDAL] >= 0x40) descriptor->sustainUpTime = xTaskGetTickCount();
+    descriptor->parameters[MIDI_CC_SUSTAIN_PEDAL] = 0;
+    descriptor->parameters[MIDI_CC_PORTAMENTO_SWITCH] = 0;
+    descriptor->parameters[MIDI_CC_SOSTENUTO_PEDAL] = 0;
+    descriptor->parameters[MIDI_CC_DAMPER_PEDAL] = 0;
+    
+    //no RPN / NRPN selected (null)
+    descriptor->parameters[MIDI_CC_NRPN_LSB] = 127;
+    descriptor->parameters[MIDI_CC_NRPN_MSB] = 127;
+    descriptor->parameters[MIDI_CC_RPN_LSB] = 127;
+    descriptor->parameters[MIDI_CC_RPN_MSB] = 127;
+    
+    //pitch bend to the centre, also for the notes that are playing
+    descriptor->bendFactor = 1 << 13;
+    Mapper_bendHandler(channel);
+}
+
+//velocity 1..127 with the fixed gain, never 0 (0 is a note-off). Clipped here, before channel volume and pan
+static uint32_t scaleVelocity(uint32_t velocity){
+    velocity = velocity * MIDI_VELOCITY_GAIN_NUM / MIDI_VELOCITY_GAIN_DEN;
+    if(velocity > MIDI_VOLUME_MAX) return MIDI_VOLUME_MAX;
+    return velocity ? velocity : 1;
+}
+
 void MidiProcessor_processCmd(uint32_t cable, uint32_t channel, uint32_t cmd, uint32_t param1, uint32_t param2){
     if(cmd == MIDI_CMD_NOTE_OFF){
         for(uint32_t i = 0; i < SIGGEN_OUTPUTCOUNT; i++){
@@ -124,9 +171,11 @@ void MidiProcessor_processCmd(uint32_t cable, uint32_t channel, uint32_t cmd, ui
         // A note panned away from this coil (stereoVolume 0) still starts, silently: it comes up when the pan moves
         // towards the coil (Mapper_volumeChangeHandler). It takes a voice while silent
         if(param2 > 0 && channelDescriptors[channel].parameters[MIDI_CC_VOLUME] > 0){  //is the note volume > 0?
-            //yes, send noteOn event to the mapper
+            //yes, send noteOn event to the mapper. Everything after this sees the scaled velocity, so a volume or pan
+            //change during the note (VMSW_volumeChangeHandler) keeps the gain
+            uint32_t velocity = scaleVelocity(param2);
             for(uint32_t i = 0; i < SIGGEN_OUTPUTCOUNT; i++){
-                MidiFilter_eventHandler(filters[i], MIDI_EVT_NOTEON, channel, param1, param2, channelDescriptors[channel].programm);
+                MidiFilter_eventHandler(filters[i], MIDI_EVT_NOTEON, channel, param1, velocity, channelDescriptors[channel].programm);
             }
         }else{
             //no, volume == 0. Either the volume modifiers are 0 or the note velocity is 0. A velocity of 0 is sometimes used instead of noteOff
@@ -138,12 +187,23 @@ void MidiProcessor_processCmd(uint32_t cable, uint32_t channel, uint32_t cmd, ui
 
     }else if(cmd == MIDI_CMD_CONTROLLER_CHANGE){
         //write value into buffer. Those control values that have no value will be written too, but never read
+        //sustain pedal going up: when, for portamento (porta_mode 1: a note released by the pedal glides into the next
+        //one for the glide time after that)
+        if(param1 == MIDI_CC_SUSTAIN_PEDAL && channelDescriptors[channel].parameters[param1] >= 0x40 && param2 < 0x40){
+            channelDescriptors[channel].sustainUpTime = xTaskGetTickCount();
+        }
         channelDescriptors[channel].parameters[param1] = param2;
         
         //now check if we need to do anything with the data we received
-        if(param1 == MIDI_CC_ALL_SOUND_OFF || param1 == MIDI_CC_ALL_NOTES_OFF || param1 == MIDI_CC_RESET_ALL_CONTROLLERS){ //Midi panic, and sometimes used by programms when you press the "stop" button
+        if(param1 == MIDI_CC_ALL_SOUND_OFF || param1 == MIDI_CC_ALL_NOTES_OFF){ //Midi panic, and sometimes used by programms when you press the "stop" button
             //user pressed either the stop or midi panic button. Make sure to kill the output and reset anything else live midi related
             MidiProcessor_resetMidi();
+            
+        }else if(param1 == MIDI_CC_RESET_ALL_CONTROLLERS){
+            //Reset All Controllers (RP-015): only this channel's performance controllers. It used to be the full panic
+            //(all notes, all controllers of all channels): songs send it in their setup bar, which erased volume, pan and
+            //the portamento time set before the song started
+            MidiProcessor_resetControllers(channel);
             
         }else if(param1 == MIDI_CC_VOLUME){
             //send volume_change event to the mapper

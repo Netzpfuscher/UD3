@@ -149,6 +149,10 @@ bool min_queue_has_space_for_frame(struct min_context *self, uint8_t payload_len
 /* ── Application callbacks (user must implement) ──────────────────────── */
 
 void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_payload, uint8_t port);
+/* True while min_application_handler() runs for a transport frame (sequence number, ACKed), false for a plain
+ * frame sent with min_send_frame(). Hosts send their app frames as transport frames; the Fibernet interface sends
+ * its own frames (events, alarms, its FLASH command) as plain frames. */
+extern bool min_rx_frame_is_transport;
 uint16_t min_tx_space(uint8_t port);
 uint32_t min_rx_space(uint8_t port);
 void min_tx_byte(uint8_t port, uint8_t byte);

@@ -421,9 +421,8 @@ void process_synth(uint8_t *min_payload, uint8_t len_payload){
     len_payload--;
     switch(*min_payload++){
         case SYNTH_CMD_FLUSH:
-            if(qSID!=NULL){
-                SidProcessor_resetSid();
-            }
+            //pause/stop/seek: the queued frames go too (before they kept playing for up to the time sent ahead)
+            SidProcessor_flush();
             break;
         case SYNTH_CMD_SID:
             param.synth=SYNTH_SID;
@@ -560,7 +559,10 @@ void min_event(uint8_t command, uint8_t *min_payload, uint8_t len_payload){
  */
 void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_payload, uint8_t port)
 {
-	if (!min_hs_is_established()) {
+	//Hosts send their app frames as transport frames. Plain (non-transport) frames come from the Fibernet interface
+	//itself and don't need the host handshake: Fibernet asks for the UD3's ID with EVENT_GET_INFO at startup (and only
+	//starts its network once it has the answer), and its FLASH command opens socket 0 and sends "bootloader" on it.
+	if (!min_hs_is_established() && min_rx_frame_is_transport) {
 		if (!(min_id == MIN_ID_COMMAND && len_payload >= 1 && min_hs_is_control(min_payload[0]))) {
 			min_hs_send_required();
 			return;
@@ -604,6 +606,7 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
             socket_info[socket_index].info[info_len] = '\0';
             if(socket_info[socket_index].socket==SOCKET_CONNECTED){
                 if(!transmit_features){
+                    version_update();
                     transmit_features=sizeof(version)/sizeof(char*);
                 }
             }else{
@@ -622,6 +625,8 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
                     min_vms_session_reset();
                     min_signals_session_reset();
                     min_telemetry_session_reset();
+                    //the host left in order: what runs stops (watchdog 0) or the kill bit is set (watchdog 1)
+                    WD_sessionEnd(1);
                     /* The last CLI socket represents the host session. Close the
                      * MIN handshake with it so the next client must renegotiate. */
                     if(min_hs_is_established()){
@@ -680,7 +685,7 @@ void min_application_handler(uint8_t min_id, uint8_t *min_payload, uint8_t len_p
 void poll_UART(){
     uint16_t bytes = UART_GetRxBufferSize();
     if(bytes){
-        LED_com_Write(LED_ON);
+        led_com_packet();
         uart_bytes_rx+=bytes;
         while(bytes){
             min_rx_byte(&min_ctx, UART_GetByte());

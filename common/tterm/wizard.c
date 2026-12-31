@@ -111,7 +111,7 @@ static const wizard_help_t param_help[] = {
 	{"ntc_r25",          "Resistance of the NTC thermistor at 25 degrees Celsius in kilo-ohms (3 decimal places). Found in the thermistor datasheet."},
 	{"ntc_idac",         "Calibrated IDAC current in microamps used to bias the NTC thermistor. Run the 'ntc' calibration command to set this automatically."},
 	{"hw_rev",           "Hardware revision of the UD3 board: 0 = v3.0 to v3.1a, 1 = v3.1b, 2 = v3.1c. Selects the correct drive voltage divider constants."},
-	{"vdrive",           "Gate driver supply voltage in volts, adjusted via the on-board digipot. Typical range 12-18 V. Higher voltage increases switching speed but also switching losses."},
+	{"vdrive",           "Gate driver supply voltage in volts, adjusted via the on-board R-DAC, which must be fitted. Typical range 12-18 V. Higher voltage increases switching speed but also switching losses."},
 	{"baudrate",         "UART baud rate for the serial interface in bits per second. Change requires a reconnect. Common values: 115200, 921600, 2000000."},
 };
 
@@ -259,6 +259,7 @@ static uint8_t wizard_edit_param(TERMINAL_HANDLE *handle, uint8_t section_idx, u
 	int8_t pidx = find_param_index(sec->param_names[param_idx]);
 	if (pidx < 0) return 1;
 	parameter_entry *p = &confparam[pidx];
+	if (cli_param_refused(p, handle)) return 1;   //hw_rev fixed by the board
 
 	const char *detail = wizard_get_help(p->name);
 	if (detail) {

@@ -171,7 +171,7 @@
  * ============================================================================ */
 
 /** @brief Bytes transferred per DMA burst for TR1 current limit DAC */
-#define TR1_CL_DMA_BYTES_PER_BURST 2
+#define TR1_CL_DMA_BYTES_PER_BURST 1
 
 /** @brief DMA requests per burst for TR1 current limit */
 #define TR1_CL_DMA_REQUEST_PER_BURST 1
@@ -181,6 +181,23 @@
 
 /** @brief Destination base address (DAC peripheral) */
 #define TR1_CL_DMA_DST_BASE (CYDEV_PERIPH_BASE)
+
+/* ============================================================================
+ * Transient Mode Full Throttle Current Limit DMA
+ * Raises the DAC from the soft start level to the pulse's full current limit
+ * ============================================================================ */
+
+/** @brief Bytes transferred per DMA burst for the full throttle current limit */
+#define TR1_CL_FT_DMA_BYTES_PER_BURST 1
+
+/** @brief DMA requests per burst for the full throttle current limit */
+#define TR1_CL_FT_DMA_REQUEST_PER_BURST 1
+
+/** @brief Source base address (SRAM DAC value array) */
+#define TR1_CL_FT_DMA_SRC_BASE (CYDEV_SRAM_BASE)
+
+/** @brief Destination base address (DAC peripheral) */
+#define TR1_CL_FT_DMA_DST_BASE (CYDEV_PERIPH_BASE)
 
 /**
  * @brief Initialize all DMA channels for PWM and feedback control
